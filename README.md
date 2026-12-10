@@ -57,20 +57,23 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    playlist order, and the run and cart are named after the playlist.
 2. **Read "Behind this track".** A tracklist is taken from the description when it has a
    `Tracklist`/`Playlist`/`TL` header (fuzzy) or at least 3 numbered/timestamped `Artist - Title` lines.
-   `w/` lines are kept as layered tracks; `ID - ID`, `ID`, `??`, `TBA` count as IDs. Cue times
+   `w/` lines are kept as layered tracks; `ID - ID`, `ID`, `i.d`, `??`, `TBA` count as IDs. Cue times
    (`00:03:04`, `[1:02:03]`, `(03:04)`, at the start or end of a line) are moved into the report's
    **Time** column and are never part of a title or a search.
 
    **The show's podcast feed** comes next for an episode of a series or playlist whose upload has
    no tracklist (or more than 50% IDs): many radio shows list each episode's tracks in their
-   podcast's episode notes. The feed is found in Apple's podcast directory by the show's name (a
-   podcast whose name carries every word of it), or given with `--feed URL`; `--no-feed` skips it.
-   The episode is the feed item whose title carries the show's name and the episode number, so
-   "Killerhertz presents: Viper Radio Episode 050" is Viper Radio #50, even when the playlist has no
-   upload for it. In the notes every `Artist - Title` line counts, numbered or not, except the
-   episode title and intro (lines with the show's name), headings ("'In The Mix': Mollie Collins"),
-   segment names ("MXTR - In The Mix") and sentences. The report says which podcast episode a
-   tracklist came from.
+   podcast's episode notes. The feeds are found in Apple's podcast directory by the show's name
+   (every podcast whose name carries every word of it, since an older podcast can have the same
+   name), or given with `--feed URL`; `--no-feed` skips them. The episode is the feed item whose
+   title carries the show's name and the episode number, so "Killerhertz presents: Viper Radio
+   Episode 050" is Viper Radio #50, even when the playlist has no upload for it. When several items
+   carry the number, the one titled most like the SoundCloud upload wins. When none does but two
+   different items carry the number before it (last week's title copied without changing the
+   number), the one clearly titled like the upload is taken, and the report says so. In the notes
+   every `Artist - Title` line counts, numbered or not, except the episode title and intro (lines
+   with the show's name), headings ("'In The Mix': Mollie Collins"), segment names ("MXTR - In The
+   Mix") and sentences. The report says which podcast episode a tracklist came from.
 3. **Fall back to 1001Tracklists** when there is still no tracklist or more than 50% of it is IDs.
    When several lists exist, the one with fewer IDs is the base and the others add anything it is
    missing; the report names every source used (`soundcloud + 1001tracklists`). When the podcast's

@@ -36,12 +36,21 @@ class FeedItem:
 class FeedEpisode:
     title: str = ""  # the feed item's exact title, "" when the feed has no such episode
     tracks: list[TrackEntry] = field(default_factory=list)
+    number: Optional[int] = None  # the number in that title, when the feed numbered the episode wrongly
 
 
 def notes_text(s: str) -> str:
-    """An episode description (HTML: "<br />" lines, "<p>" paragraphs, &amp;) as plain text lines."""
-    s = re.sub(r"(?i)<br\s*/?>|</?(?:p|div|li|ul|ol|h\d)\b[^>]*>", "\n", s or "")
-    return html.unescape(re.sub(r"<[^>]+>", "", s))
+    """An episode description (HTML: "<br />" lines, "<p>" paragraphs, &amp;) as plain text lines.
+    Some feeds escape their HTML twice ("&amp;amp;"), so entities are read until none are left."""
+    s = s or ""
+    for _ in range(3):
+        s = re.sub(r"(?i)<br\s*/?>|</?(?:p|div|li|ul|ol|h\d)\b[^>]*>", "\n", s)
+        s = re.sub(r"<[^>]+>", "", s)
+        t = html.unescape(s)
+        if t == s:
+            break
+        s = t
+    return s
 
 
 def read_feed(xml: str) -> tuple[str, list[FeedItem]]:
@@ -61,59 +70,112 @@ def read_feed(xml: str) -> tuple[str, list[FeedItem]]:
     return title.strip(), items
 
 
+MAX_FEEDS = 4  # podcasts read per show, of those Apple's directory lists under its name
+RENUMBERED_MATCH = 80  # how alike titles must be to take an item that carries another number
+
+
+def _title_score(a: str, b: str) -> float:
+    """How alike two episode titles are, apart from their numbers."""
+    return similarity(re.sub(r"\d+", " ", a), re.sub(r"\d+", " ", b))
+
+
 class Podcasts:
     """Tracklists from shows' podcast feeds. Never raises: a feed that can't be found or read
-    is logged once and then treated as having no tracklists."""
+    is logged once and then treated as having no tracklists.
+
+    Several podcasts can carry a show's name ("Viper Radio" is also an older podcast called
+    just that), so every one the directory lists under the name is read, and an episode comes
+    from whichever feed has an item with the show's name and that number in its title (the
+    one whose notes list the most tracks, if several do).
+    """
 
     def __init__(self, http: Http, url: str = "", log: Callable[[str], None] = print):
         self.http = http
         self.url = url  # --feed: this feed, whatever the show
         self.log = log
-        self._feeds: dict[str, Optional[list[FeedItem]]] = {}  # show -> its feed's items
+        self._feeds: dict[str, list[list[FeedItem]]] = {}  # show -> the items of each of its feeds
 
-    def episode(self, show: str, number: int) -> FeedEpisode:
-        """The feed item for episode `number` of `show`, with the tracks its notes list."""
-        items = self._items(show)
-        if not items:
-            return FeedEpisode()
-        named = [it for it in items if has_name(it.title, show)]
-        hits = [it for it in (named or items) if episode_number(it.title, show) == number]
-        best = FeedEpisode()
-        for it in hits:
+    def episode(self, show: str, number: int, title: str = "") -> FeedEpisode:
+        """The feed item for episode `number` of `show`, with the tracks its notes list.
+
+        `title` is the episode's own title (its SoundCloud upload's). When several items carry
+        the number, the one whose title is closest to it wins, then the one listing the most
+        tracks. When none carries it but two different items carry the number before it (the
+        previous title copied without changing the number: "V O E present: Viper Radio 028"
+        beside "Futurebound presents: Viper Radio 028", while the upload is "V O E Present:
+        Viper Radio Episode 029"), the one whose title is clearly the closest is taken, and
+        FeedEpisode.number says what the feed called it.
+        """
+        exact, near = [], []
+        for items in self._read(show):
+            pool = [it for it in items if has_name(it.title, show)]
+            if self.url and not pool:  # a feed given with --feed is the show's, whatever its titles say
+                pool = items
+            nums = [episode_number(it.title, show) for it in pool]
+            for it, m in zip(pool, nums):
+                if m == number:
+                    exact.append(it)
+                elif title and m == number - 1:
+                    twins = [o for o, k in zip(pool, nums) if k == m and o is not it]
+                    if twins:
+                        near.append((it, twins, m))
+        if exact or not near:
+            return self._best(exact, show, title)
+        score = {id(it): _title_score(title, it.title) for it, twins, _ in near for it in [it, *twins]}
+        it, twins, m = max(near, key=lambda n: score[id(n[0])])
+        if score[id(it)] >= RENUMBERED_MATCH and all(score[id(it)] - score[id(t)] >= 10 for t in twins):
+            ep = self._best([it], show, title)
+            ep.number = m
+            return ep
+        return FeedEpisode()
+
+    @staticmethod
+    def _best(items: list[FeedItem], show: str, title: str) -> FeedEpisode:
+        best, best_key = FeedEpisode(), None
+        for it in items:
             for text in it.notes:
                 tracks = parse_notes(text, show)
-                if not best.title or len(tracks) > len(best.tracks):
-                    best = FeedEpisode(it.title, tracks)
+                key = (round(_title_score(title, it.title)) if title else 0, len(tracks))
+                if best_key is None or key > best_key:
+                    best, best_key = FeedEpisode(it.title, tracks), key
         return best
 
-    def _items(self, show: str) -> Optional[list[FeedItem]]:
+    def _read(self, show: str) -> list[list[FeedItem]]:
         key = self.url or show
-        if key not in self._feeds:
-            self._feeds[key] = None
+        if key in self._feeds:
+            return self._feeds[key]
+        self._feeds[key] = []
+        try:
+            urls = [self.url] if self.url else self.find(show)
+        except Exception as e:
+            self.log(f"  ! couldn't look up {show!r} in Apple's podcast directory: {_first_line(e)}")
+            return []
+        if not urls:
+            self.log(f"  No podcast feed for {show!r} in Apple's podcast directory")
+        for url in urls:
             try:
-                url = self.url or self.find(show)
-                if url:
-                    title, items = read_feed(self.http.text(url))
-                    self.log(f"  Podcast feed {title or url}: {len(items)} episodes ({url})")
-                    self._feeds[key] = items
-                else:
-                    self.log(f"  No podcast feed for {show!r} in Apple's podcast directory")
+                title, items = read_feed(self.http.text(url))
             except Exception as e:
-                self.log(f"  ! couldn't read the podcast feed for {show!r}: {_first_line(e)}")
+                self.log(f"  ! couldn't read the podcast feed {url}: {_first_line(e)}")
+                continue
+            numbered = sum(1 for it in items
+                           if (self.url or has_name(it.title, show)) and episode_number(it.title, show) is not None)
+            self.log(f"  Podcast feed {title or url}: {len(items)} episodes, {numbered} of them numbered "
+                     f"{show} episodes ({url})")
+            self._feeds[key].append(items)
         return self._feeds[key]
 
-    def find(self, show: str) -> str:
-        """The feed of the podcast in Apple's directory whose name carries the show's name."""
+    def find(self, show: str) -> list[str]:
+        """The feeds of the podcasts in Apple's directory whose names carry the show's name,
+        closest name first."""
         data = self.http.json(DIRECTORY, params={"media": "podcast", "entity": "podcast", "term": show, "limit": 25})
-        best, best_key = "", None
+        found = []
         for r in data.get("results") or []:
             name, feed = r.get("collectionName") or "", r.get("feedUrl") or ""
-            if not feed or not has_name(name, show):
-                continue
-            key = (similarity(show, name), r.get("trackCount") or 0)
-            if best_key is None or key > best_key:
-                best, best_key = feed, key
-        return best
+            if feed and has_name(name, show) and feed not in (f for _, f in found):
+                found.append(((similarity(show, name), r.get("trackCount") or 0), feed))
+        found.sort(key=lambda kf: kf[0], reverse=True)
+        return [f for _, f in found[:MAX_FEEDS]]
 
 
 def _first_line(e: Exception) -> str:

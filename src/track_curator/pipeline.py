@@ -130,12 +130,15 @@ class Curator:
         if has_feed and (not tracks or id_ratio(tracks) > ID_THRESHOLD):
             # The show's own episode notes, from its podcast feed
             reason = "no tracklist on SoundCloud" if not tracks else f"{id_ratio(tracks):.0%} IDs on SoundCloud"
-            pod = self.feeds.episode(ep.show, ep.number)
+            pod = self.feeds.episode(ep.show, ep.number, title=ep.soundcloud_title)
             if pod.tracks:
                 tracks = merge_tracklists(tracks, pod.tracks)
                 used.append("podcast")
                 ep.podcast_title = pod.title
-                self.log(f"  podcast feed ({reason}): {len(pod.tracks)} tracks from {pod.title!r}")
+                if pod.number is not None:
+                    ep.notes.append(f"the podcast feed numbers this episode {pod.number}; matched by its title")
+                self.log(f"  podcast feed ({reason}): {len(pod.tracks)} tracks from {pod.title!r}"
+                         + (f" (numbered {pod.number} in the feed)" if pod.number is not None else ""))
             elif pod.title:
                 self.log(f"  podcast feed: {pod.title!r} lists no tracks")
         ratio = id_ratio(tracks)

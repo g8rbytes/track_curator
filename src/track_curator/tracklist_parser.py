@@ -43,7 +43,7 @@ _TS_TRAIL = re.compile(rf"\s*(?:[-|@~]\s*)?[\[\(\{{]?(?P<ts>{_TS})[\]\)\}}]?\s*$
 _TS_WRAPPED = re.compile(rf"\s*[\[\(\{{]\s*(?P<ts>{_TS})\s*[\]\)\}}]")
 _LAYER = re.compile(r"^\s*(?:\+|w/|w\\)\s*", re.I)
 _SEP = re.compile(r"\s+-\s+|\s*-\s+|\s+-\s*")
-_ID = re.compile(r"^(?:id|\?+|tba|unknown|unreleased id)$", re.I)
+_ID = re.compile(r"^(?:i\.?d\.?|\?+|tba|unknown|unreleased i\.?d\.?)$", re.I)  # ID, i.d, I.D.
 _URL = re.compile(r"https?://\S+")
 _TRAILING_LABEL = re.compile(r"\s*\[[^\]]*\]\s*$")  # "Title [LABEL]"
 _EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
@@ -150,7 +150,7 @@ def parse_line(line: str, numbers: bool = True) -> ParsedLine | None:
 
 
 def _is_id_line(s: str) -> bool:
-    return bool(re.fullmatch(r"(?i)\s*id\s*(?:-\s*id\s*)?", norm_dashes(s)))
+    return bool(re.fullmatch(r"(?i)\s*i\.?d\.?\s*(?:-\s*i\.?d\.?\s*)?", norm_dashes(s)))
 
 
 def parse_tracklist(text: str, source: str = "soundcloud") -> list[TrackEntry]:
@@ -181,7 +181,7 @@ def parse_setlist(text: str) -> tuple[list[TrackEntry], list[str]]:
 # Show notes (a podcast episode's description) list tracks between prose and segment headings.
 _INVISIBLE = dict.fromkeys(map(ord, "\u2060\u200b\u200c\u200d\ufeff\u00ad"), None)  # word joiners in "1. Artist"
 _QUOTES = "'\"‘’“”"
-_LEAD_QUOTED = re.compile(rf"^[{_QUOTES}][^{_QUOTES}]{{1,40}}[{_QUOTES}]\s*[:\-–]?\s*")  # "‘Future Fire’ Artist"
+_LEAD_QUOTED = re.compile(rf"^[\s.,:;\-–]*[{_QUOTES}][^{_QUOTES}]{{1,40}}[{_QUOTES}]\s*[:\-–]?\s*")  # "‘Future Fire’ Artist"
 _SEGMENTS = {"in the mix", "guest mix", "mix", "intro", "outro", "interview", "future fire", "futures fire"}
 _PROSE_WORDS = 18  # a line longer than this is a sentence, not "Artist - Title"
 

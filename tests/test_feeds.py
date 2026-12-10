@@ -1,6 +1,7 @@
 """The show's podcast feed as a tracklist source: its episode notes list the tracks that the
 SoundCloud upload's description often doesn't. The notes below copy the layouts of the real
 Viper Radio feed (numbered "1.", numbered "1 ", unnumbered with en dashes, segment headings)."""
+import re
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,14 @@ def test_a_number_is_a_track_number_only_when_the_lines_count():
         "Matrix - Pulse", "4 Strings - Day Time", "Hazard - Cloud Drift"]
 
 
+def test_twice_escaped_notes_ids_written_i_d_and_labels_after_a_stray_dot():
+    notes = notes_text("1. Dan Lee &amp;amp; Blvck Crowz - Visuals<br />2. Bmotion - i.d<br />"
+                       "3. DC Breaks &amp; Prolix - I.D.<br />12. .\"Future Fire' Kanine - Bloodstream")
+    got = [(e.artist, e.title, e.is_id) for e in parse_notes(notes, "Viper Radio")]
+    assert got == [("Dan Lee & Blvck Crowz", "Visuals", False), ("Bmotion", "i.d", True),
+                   ("DC Breaks & Prolix", "I.D.", True), ("Kanine", "Bloodstream", False)]
+
+
 def test_two_numbered_tracks_on_one_line_are_split():
     assert [d for _, d, _ in lines("18. A - One<br />19. B - Two 20. C - Three<br />21. D - Four")] == [
         "A - One", "B - Two", "C - Three", "D - Four"]
@@ -101,11 +110,24 @@ def test_read_feed():
         read_feed('<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa">]><rss><channel/></rss>')
 
 
-class FeedHttp:
-    """Apple's podcast directory and the feed itself."""
+OLD_SHOW = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Viper Radio</title>
+<item><title>Viper Recordings Podcast 050 - Hosted by Miss Trouble</title>
+  <description><![CDATA[1. Wrong - One<br />2. Wrong - Two<br />3. Wrong - Three<br />4. Wrong - Four<br />5. Wrong - Five<br />6. Wrong - Six]]></description></item>
+<item><title>Viper Radio (Xmas Special)</title><description><![CDATA[1. Xmas - One<br />2. Xmas - Two<br />3. Xmas - Three]]></description></item>
+</channel></rss>"""
 
-    def __init__(self, feed=FEED):
-        self.feed, self.calls = feed, []
+
+class FeedHttp:
+    """Apple's podcast directory and the feeds it lists for "Viper Radio"."""
+
+    FEEDS = {
+        "https://feeds.example/viper.xml": FEED,
+        "https://feedpress.example/viperpodcast": OLD_SHOW,  # an older podcast called just "Viper Radio"
+        "https://example.com/other.xml": FEED.replace("Viper Radio", "Something Else"),
+    }
+
+    def __init__(self):
+        self.calls = []
 
     def json(self, url, params=None, **kw):
         self.calls.append(url)
@@ -115,37 +137,95 @@ class FeedHttp:
             {"collectionName": "Futurebound presents Viper Radio", "feedUrl": "https://feeds.example/viper.xml",
              "trackCount": 62},
             {"collectionName": "Futurebound presents Viper Radio", "trackCount": 62},  # no feed listed
-            {"collectionName": "Viper Room Radio Hour", "feedUrl": "https://example.com/room.xml"}]}
+            {"collectionName": "Viper Radio", "feedUrl": "https://feedpress.example/viperpodcast", "trackCount": 43},
+            {"collectionName": "Viper-Oceania Mix Sessions", "feedUrl": "https://hearthis.example/viper.xml"}]}
 
     def text(self, url, **kw):
         self.calls.append(url)
-        if url == "https://example.com/other.xml":
-            return FEED.replace("Viper Radio", "Something Else")
-        assert url == "https://feeds.example/viper.xml"
-        return self.feed
+        return self.FEEDS[url]
 
 
 def test_podcasts_find_the_feed_and_the_episode():
     log = []
     pods = Podcasts(FeedHttp(), log=log.append)
     ep = pods.episode("Viper Radio", 50)
-    assert ep.title == "Killerhertz presents: Viper Radio Episode 050"  # not the "Best Of" bonus
+    # from the show's feed, not the older podcast whose name is exactly "Viper Radio", nor the "Best Of" bonus
+    assert ep.title == "Killerhertz presents: Viper Radio Episode 050"
     assert [t.display for t in ep.tracks][:2] == ["Matrix & Futurebound - Magnetic Eyes", "Killerhertz - Rise"]
     assert pods.episode("Viper Radio", 62).tracks and not pods.episode("Viper Radio", 54).tracks
     assert pods.episode("Viper Radio", 54).title == "Dossa Presents Viper Radio Episode 054"
     assert pods.episode("Viper Radio", 7).title == ""
-    assert pods.http.calls.count("https://itunes.apple.com/search") == 1  # the feed is looked up once
-    assert sum("Podcast feed" in m for m in log) == 1
+    assert pods.http.calls.count("https://itunes.apple.com/search") == 1  # looked up once
+    assert pods.http.calls.count("https://feeds.example/viper.xml") == 1  # each feed read once
+    assert any("Futurebound presents Viper Radio: 5 episodes, 4 of them numbered" in m for m in log)
 
 
-def test_the_closest_name_wins_in_the_directory():
-    assert Podcasts(FeedHttp()).find("Viper Radio") == "https://feeds.example/viper.xml"
+def test_every_podcast_with_the_show_name_is_read_closest_first():
+    assert Podcasts(FeedHttp()).find("Viper Radio") == [
+        "https://feedpress.example/viperpodcast", "https://feeds.example/viper.xml", "https://example.com/other.xml"]
 
 
 def test_a_given_feed_is_used_as_is():
     http = FeedHttp()
     ep = Podcasts(http, url="https://feeds.example/viper.xml").episode("Viper Radio", 62)
     assert len(ep.tracks) == 5 and http.calls == ["https://feeds.example/viper.xml"]
+    # its items count even when no title carries the show's name
+    plain = re.sub(r"<title>[^<]*Viper Radio Episode (\d+)</title>", r"<title>Episode \1</title>", FEED)
+    http.FEEDS = {"https://feeds.example/plain.xml": plain}
+    assert len(Podcasts(http, url="https://feeds.example/plain.xml").episode("Viper Radio", 62).tracks) == 5
+    assert not Podcasts(http).episode("Viper Radio", 12).title  # the old show's "Podcast 012" isn't Viper Radio #12
+
+
+TWINS = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Futurebound presents Viper Radio</title>
+<item><title>Futurebound presents: Viper Radio 030</title><description><![CDATA[A - Thirty<br />B - Thirty<br />C - Thirty]]></description></item>
+<item><title>V O E present: Viper Radio 028</title><description><![CDATA[A - Voe<br />B - Voe<br />C - Voe]]></description></item>
+<item><title>Futurebound presents: Viper Radio 028</title><description><![CDATA[A - Fb<br />B - Fb<br />C - Fb<br />D - Fb]]></description></item>
+<item><title>Futurebound presents: Viper Radio 027</title><description><![CDATA[A - Seven<br />B - Seven<br />C - Seven]]></description></item>
+<item><title>Futurebound presents: Viper Radio 027</title><description><![CDATA[A - Seven<br />B - Seven<br />C - Seven]]></description></item>
+</channel></rss>"""
+
+
+def twins(**kw) -> Podcasts:
+    http = FeedHttp()
+    http.FEEDS = {"https://feeds.example/twins.xml": TWINS}
+    return Podcasts(http, url="https://feeds.example/twins.xml", **kw)
+
+
+def test_an_episode_the_feed_numbered_like_its_neighbour_is_found_by_its_title():
+    pods = twins()
+    ep = pods.episode("Viper Radio", 29, title="V O E Present: Viper Radio Episode 029")
+    assert (ep.title, ep.number, ep.tracks[0].title) == ("V O E present: Viper Radio 028", 28, "Voe")
+    # #28 itself: of the two items numbered 028, the one named like its upload (not the longer list)
+    ep = pods.episode("Viper Radio", 28, title="Futurebound presents: Viper Radio Episode 028")
+    assert (ep.title, ep.number) == ("Futurebound presents: Viper Radio 028", None)
+    assert pods.episode("Viper Radio", 28).title == "Futurebound presents: Viper Radio 028"  # no title: most tracks
+
+
+def test_no_neighbour_is_taken_without_a_clear_title_match():
+    pods = twins()
+    assert not pods.episode("Viper Radio", 29).title  # no upload title to go by
+    assert not pods.episode("Viper Radio", 29, title="Dossa presents Viper Radio 029").title  # neither host
+    def without(n: str) -> Podcasts:
+        pods = Podcasts(FeedHttp(), url="https://feeds.example/twins.xml")
+        pods.http.FEEDS = {"https://feeds.example/twins.xml": re.sub(rf"<item><title>[^<]*{n}</title>.*?</item>\n", "",
+                                                                     TWINS, flags=re.S)}
+        return pods
+
+    # 027 twice under one title is the same episode posted twice, not a misnumbered #28
+    assert not without("028").episode("Viper Radio", 28, title="Futurebound presents: Viper Radio Episode 028").title
+    # only the number before counts: the genuine #28 is never taken for a missing #27
+    assert not without("027").episode("Viper Radio", 27, title="Futurebound presents: Viper Radio Episode 027").title
+
+
+def test_a_run_notes_when_the_feed_numbered_the_episode_differently(tmp_path: Path):
+    cur = _curator(tmp_path)
+    cur.sc.pl = playlist(upload(29, "V O E Present: Viper Radio Episode 029", "Out now"))
+    cur.feeds = twins(log=lambda *_: None)
+    req = parse_request("[Viper Radio, 29]")
+    req.url = PLAYLIST_URL
+    ep = cur.run([req]).episodes[0]
+    assert ep.tracklist_source == "podcast" and ep.podcast_title == "V O E present: Viper Radio 028"
+    assert "the podcast feed numbers this episode 28; matched by its title" in ep.notes
 
 
 def test_a_feed_that_cant_be_read_is_logged_once_and_never_raises():
@@ -157,6 +237,16 @@ def test_a_feed_that_cant_be_read_is_logged_once_and_never_raises():
     pods = Podcasts(Down(), log=log.append)
     assert not pods.episode("Viper Radio", 50).tracks and not pods.episode("Viper Radio", 51).tracks
     assert len(log) == 1 and "itunes.apple.com unreachable" in log[0]
+
+    class OneDown(FeedHttp):
+        def text(self, url, **kw):
+            if "feedpress" in url:
+                raise ConnectionError("feedpress is down")
+            return super().text(url)
+
+    log = []
+    assert Podcasts(OneDown(), log=log.append).episode("Viper Radio", 50).tracks  # the other feeds still count
+    assert sum("feedpress is down" in m for m in log) == 1
 
 
 def test_feeds_sent_without_a_charset_are_read_as_utf8():
