@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -36,7 +36,7 @@ class Tracklists1001:
             if self._browser is None:
                 self._browser = self._browser_factory()
             if data:  # browser path: use the site's GET search page instead
-                url = f"{BASE}/search/result.php?" + "&".join(f"{k}={v}" for k, v in data.items())
+                url = f"{BASE}/search/result.php?" + urlencode(data)
             return self._browser.html(url, wait_selector=wait)
 
     # -- search -----------------------------------------------------------------

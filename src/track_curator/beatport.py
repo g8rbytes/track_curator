@@ -181,6 +181,9 @@ def _match(t: dict, score: float, reason: str, query: str = "") -> BeatportMatch
 BUY_TEXT = r"\bin cart\b|\badd to cart\b|^buy\b|[$€£]\s?\d|\d[.,]\d\d\s?[$€£]"
 
 
+MAX_FAILS_IN_ROW = 5  # this many tracks failing one after another stops the cart step
+
+
 class CartPageError(RuntimeError):
     """The page's cart controls aren't where this version looks for them."""
 
@@ -541,9 +544,25 @@ def ensure_cart(page, name: str, log: Callable[[str], None] = print,
         return name, False
 
 
+class OwnedTrack(RuntimeError):
+    """The track page shows Download instead of a buy button: you bought it already."""
+
+
+_OWNED_JS = "() => {" + _JS_LIB + r"""
+  return [...document.querySelectorAll('button, [role=button], a')].some(e =>
+    !e.closest(CONSENT) && shown(e) && /^download$/i.test(text(e)));
+}"""
+
+
 def _buy_button(page, seconds: float = 15) -> dict:
     buy = _poll(page, lambda: page.evaluate(_BUY_JS, BUY_TEXT), seconds)
     if not buy:
+        try:
+            owned = page.evaluate(_OWNED_JS)
+        except Exception:
+            owned = False
+        if owned:
+            raise OwnedTrack("no buy button on the track page: it shows Download, so you own it already")
         raise RuntimeError("no buy button on the track page")
     return buy
 
@@ -749,7 +768,7 @@ def fill_cart(
             log(f"  ! still no cart called {cart_name}, so no tracks were added")
             return
     start = _count(_header_carts(page), cart_name)
-    added = already = stuck = 0
+    added = already = stuck = in_row = 0
     saved = False
     for m in matches:
         m.in_cart, m.cart_error = False, None
@@ -760,6 +779,9 @@ def fill_cart(
         except Exception as e:
             m.cart_error = _first_line(e)
             log(f"  ! couldn't add {what}: {m.cart_error}")
+            if isinstance(e, OwnedTrack):  # the page loaded fine: nothing is wrong with the site
+                in_row = 0
+                continue
             if debug_dir and not saved:
                 saved = _save_controls(page, debug_dir / "beatport-track-page.json", cart_name)
                 if saved:
@@ -773,7 +795,14 @@ def fill_cart(
                 log("  Stopped adding: the cart list on track pages doesn't work the way this version expects. "
                     "The files saved above show how the page is built.")
                 break
+            in_row += 1
+            if in_row >= MAX_FAILS_IN_ROW:
+                log(f"  Stopped adding: the last {in_row} tracks all failed, so Beatport may be showing a check or "
+                    f"have logged you out. Look at the browser window, then run the cart step again "
+                    f"(track-curator cart <run>/result.json); tracks already in {cart_name} are left as they are.")
+                break
             continue
+        in_row = 0
         if got == "unconfirmed":
             m.cart_error = f"ticked {cart_name}, but Beatport didn't show it as added"
             log(f"  ? {what}: ticked {cart_name}, but Beatport didn't show it as added")

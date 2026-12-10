@@ -3,9 +3,11 @@
   track-curator run "[LUMBERJVCK's Deep Cuts, 1-20]" "[Dirtyphonics @ Rampage Open Air 2026]"
   track-curator run "[LUMBERJVCK's Deep Cuts, 18-18]" --cart        # cart: lumberjvcks_deep_cuts_18_18
   track-curator run --sc-link https://soundcloud.com/<artist>/<set> --cart   # named after the upload
+  track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/<user>/sets/<playlist> --cart
   track-curator run "[My Set]" --setlist setlist.txt --cart          # your own tracklist, one per line
   track-curator run -f sets.txt --cart
   track-curator tracklist "[Dirtyphonics @ Rampage Open Air 2026]"   # just print the tracklist
+  track-curator tracklist --sc-link https://soundcloud.com/<user>/sets/<playlist> --no-1001  # the playlist's mixes
   track-curator cart ~/TrackCurator/<run>/result.json                  # fill the Beatport cart later
   track-curator gates ~/TrackCurator/<run>/result.json                 # open free-download gates
   track-curator report ~/TrackCurator/<run>/result.json                # rebuild the report page
@@ -21,10 +23,11 @@ from pathlib import Path
 
 from . import __version__
 from .beatport import cart_name_for
-from .episodes import find_set
+from .episodes import upload_title
 from .http import Http
 from .inputs import Request, parse_requests
 from .models import BeatportMatch, TrackEntry
+from .soundcloud import is_playlist_url
 from .textmatch import slugify
 from .tracklist_parser import parse_setlist
 
@@ -62,10 +65,11 @@ def cmd_run(a) -> int:
         lines += Path(a.file).read_text().splitlines()
     reqs = parse_requests(lines)
     raw = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+    problem = _check_links(a, reqs)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     if a.sc_link or a.setlist:
-        if len(reqs) > 1 or (reqs and len(reqs[0].episodes) > 1):
-            print("--sc-link and --setlist are for one set: give at most one request, for one episode", file=sys.stderr)
-            return 2
         reqs = reqs or [Request(query="")]
     if not reqs:
         print("Nothing to do: give a request like \"[Dirtyphonics @ Rampage Open Air 2026]\", a --sc-link or a --setlist",
@@ -89,13 +93,16 @@ def cmd_run(a) -> int:
         include_layers=not a.skip_layers,
     )
     cur = Curator(opts, http=Http(offline=a.offline))
-    if not raw:  # no request typed: name the run after the upload, else after the setlist file
+    if len(reqs) == 1 and not req.query and (req.url or a.setlist):
+        # No name typed (no request, or just a link): name the run after the upload or
+        # playlist, else after the setlist file.
         if req.url:
-            req.query = find_set(cur.sc, req).soundcloud_title
+            req.query = upload_title(cur.sc, req.url)
         elif a.setlist != "-":
             req.query = Path(a.setlist).stem
         else:
             req.query = time.strftime("setlist %Y-%m-%d %H%M")
+        raw = []
     cart_name = "" if a.default_cart else (a.cart_name or cart_name_for(raw or [req.query]))
     out = Path(a.out).expanduser() if a.out else _out_dir(Path(a.base).expanduser(), reqs)
     opts.out_dir = out
@@ -114,15 +121,47 @@ def cmd_run(a) -> int:
     return 0
 
 
+def _check_links(a, reqs: list[Request]) -> str:
+    """Why --sc-link / --setlist / --tracklist-url can't go with these requests, or ""."""
+    link = getattr(a, "sc_link", None) or (reqs[0].url if len(reqs) == 1 else None)
+    playlist = bool(link) and is_playlist_url(link)
+    many = bool(reqs) and len(reqs[0].episodes) > 1
+    setlist, tl_url = getattr(a, "setlist", None), getattr(a, "tracklist_url", None)
+    if setlist and (len(reqs) > 1 or many):
+        return "--setlist is for one set: give at most one request, for one episode"
+    if getattr(a, "sc_link", None) and len(reqs) > 1:
+        return "--sc-link goes with at most one request"
+    if getattr(a, "sc_link", None) and many and not playlist:
+        return ("--sc-link with several episodes needs a playlist link (soundcloud.com/<user>/sets/<name>); "
+                "this one is a single upload")
+    if playlist and (setlist or tl_url):
+        return "--setlist and --tracklist-url are for one set, not a playlist"
+    return ""
+
+
 def cmd_tracklist(a) -> int:
     from .pipeline import Curator, Options
 
     reqs = parse_requests(a.requests)
-    cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, browser=a.browser), log=lambda s: print(s, file=sys.stderr))
+    problem = _check_links(a, reqs)
+    if problem or not (reqs or a.sc_link):
+        print(problem or 'Nothing to do: give a request like "[Show, 1-3]" or a --sc-link', file=sys.stderr)
+        return 2
+    if a.sc_link:
+        reqs = reqs or [Request(query="")]
+        reqs[0].url = a.sc_link
+    cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, use_1001=not a.no_1001, browser=a.browser),
+                  http=Http(offline=a.offline), log=lambda s: print(s, file=sys.stderr))
     for req in reqs:
         for ep in cur.episodes(req):
             cur.fill_tracklist(ep, req)
             print(f"\n## {ep.label}  [{ep.tracklist_source}]")
+            if ep.soundcloud_url:
+                print(f"   {ep.soundcloud_title}  {ep.soundcloud_url}")
+            if ep.tracklist_url_1001:
+                print(f"   1001Tracklists: {ep.tracklist_url_1001}")
+            for note in ep.notes:
+                print(f"   ({note})")
             for t in ep.tracks:
                 ts = f"[{t.timestamp}] " if t.timestamp else ""
                 print(f"{'  w/' if t.is_layer else f'{t.position:>3}.'} {ts}{t.display}{'  (ID)' if t.is_id else ''}")
@@ -234,7 +273,7 @@ def main(argv=None) -> int:
     r.add_argument("requests", nargs="*", help='e.g. "[LUMBERJVCK\'s Deep Cuts, 1-20]"')
     r.add_argument("-f", "--file", help="file with one request per line")
     r.add_argument("--sc-link", metavar="URL",
-                   help="the set's SoundCloud link, instead of searching for it "
+                   help="the set's SoundCloud link, instead of searching for it, or a playlist of sets "
                         "(without a request, the run is named after it)")
     given = r.add_mutually_exclusive_group()
     given.add_argument("--setlist", metavar="FILE",
@@ -257,8 +296,11 @@ def main(argv=None) -> int:
     r.set_defaults(fn=cmd_run)
 
     t = sub.add_parser("tracklist", help="print the tracklist(s) only")
-    t.add_argument("requests", nargs="+")
+    t.add_argument("requests", nargs="*")
+    t.add_argument("--sc-link", metavar="URL", help="the set's or playlist's SoundCloud link, instead of searching")
     t.add_argument("--browser", action="store_true")
+    t.add_argument("--no-1001", action="store_true", help="only read the SoundCloud descriptions")
+    t.add_argument("--offline", action="store_true", help="only use cached pages")
     t.set_defaults(fn=cmd_tracklist)
 
     c = sub.add_parser("cart", help="add a run's Beatport matches to its named cart")

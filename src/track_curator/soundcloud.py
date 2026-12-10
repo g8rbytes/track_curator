@@ -58,7 +58,45 @@ class SoundCloud:
         return [t for t in data.get("collection", []) if t.get("kind") == "track"]
 
     def resolve(self, url: str) -> dict:
-        return self._get("/resolve", {"url": url})
+        return self._get("/resolve", {"url": clean_url(url)})
+
+    def tracks(self, ids: list[int]) -> dict[int, dict]:
+        """Full track objects by id, 50 per request. Ids SoundCloud no longer serves (deleted,
+        private, blocked) are missing from the answer."""
+        out: dict[int, dict] = {}
+        for i in range(0, len(ids), 50):
+            data = self._get("/tracks", {"ids": ",".join(str(x) for x in ids[i:i + 50])})
+            for t in data if isinstance(data, list) else (data or {}).get("collection", []):
+                if isinstance(t, dict) and t.get("id") is not None:
+                    out[int(t["id"])] = t
+        return out
+
+    def playlist(self, url: str, resolved: Optional[dict] = None) -> dict:
+        """A playlist (set or album) with every track in full, in the playlist's order.
+
+        Resolving a playlist gives only its first few tracks in full and the rest as bare ids,
+        so all of them are fetched by id. One SoundCloud no longer serves is kept as
+        {"id": ..., "unavailable": True}.
+        """
+        pl = dict(resolved or self.resolve(url))
+        if pl.get("kind") != "playlist":
+            raise ValueError(f"{url} is a SoundCloud {pl.get('kind') or 'page'}, not a playlist")
+        listed = [t for t in pl.get("tracks") or [] if isinstance(t, dict) and t.get("id") is not None]
+        full = self.tracks(list(dict.fromkeys(int(t["id"]) for t in listed)))
+        tracks, seen = [], set()
+        for t in listed:
+            tid = int(t["id"])
+            if tid in seen:  # the same upload twice in one playlist
+                continue
+            seen.add(tid)
+            if tid in full:
+                tracks.append(full[tid])
+            elif t.get("title"):
+                tracks.append(t)
+            else:
+                tracks.append({"id": tid, "kind": "track", "unavailable": True})
+        pl["tracks"] = tracks
+        return pl
 
     def user_tracks(self, user_id: int, max_items: int = 2000) -> Iterator[dict]:
         url: Optional[str] = f"{API}/users/{user_id}/tracks"
@@ -80,6 +118,16 @@ class SoundCloud:
         except Exception:
             return None
         return data.get("redirectUri")
+
+
+def clean_url(url: str) -> str:
+    """A SoundCloud link without what share buttons add: ?si=..., utm_ tags, #t=1:23."""
+    return re.split(r"[?#]", (url or "").strip())[0]
+
+
+def is_playlist_url(url: str) -> bool:
+    """Whether a soundcloud.com link is a playlist or album (/<user>/sets/<name>)."""
+    return bool(re.search(r"soundcloud\.com/[^/?#]+/sets/[^/?#]+", url or ""))
 
 
 def track_artist(t: dict) -> str:

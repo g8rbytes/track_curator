@@ -6,14 +6,14 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .beatport import Beatport
-from .episodes import find_series, find_set
+from .episodes import find_playlist, find_series, find_set
 from .freedl import beatport_link, find_free_download
 from .http import Blocked, Http
 from .inputs import Request
 from .matching import MAX_RESULTS, is_mix_upload, parse_spec, rank, search_queries, soundcloud_candidates
 from .models import CuratedTrack, Episode, TrackEntry
 from .progress import Progress
-from .soundcloud import SoundCloud
+from .soundcloud import SoundCloud, clean_url
 from .textmatch import normalize, similarity
 from .tracklist_parser import id_ratio, parse_tracklist
 from .tracklists1001 import Tracklists1001
@@ -76,8 +76,12 @@ class Curator:
     # -- step 1+2: episodes and their tracklists -----------------------------------
     def episodes(self, req: Request) -> list[Episode]:
         if req.url:
+            found = self.sc.resolve(clean_url(req.url))  # without ?si=..., utm_ tags, #t=1:23
+            if found.get("kind") == "playlist":
+                self.log(f"Reading the SoundCloud playlist at {req.url}")
+                return find_playlist(self.sc.playlist(req.url, found), req, log=self.log)
             self.log(f"Using the SoundCloud upload at {req.url}")
-            ep = find_set(self.sc, req)
+            ep = find_set(self.sc, req, found)
             ep.tracklist_url_1001 = req.url_1001 or ""
             return [ep]
         if req.setlist:  # the user gave the tracklist, so there is no set to find

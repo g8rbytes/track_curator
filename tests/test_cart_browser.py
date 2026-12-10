@@ -32,7 +32,7 @@ def site():
 def page(site):
     pw = sync_api.sync_playwright().start()
     browser = None
-    for kw in [{}] + [{"executable_path": p} for p in glob.glob("/opt/pw-browsers/chromium-*/chrome-linux/chrome")]:
+    for kw in [{}] + [{"executable_path": p} for p in glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome")]:
         try:
             browser = pw.chromium.launch(**kw)
             break
@@ -155,3 +155,16 @@ def test_long_names_are_cut_to_what_beatport_allows(page, site):
     long = CART + "_and_a_much_longer_suffix_here"
     fill(page, tracks(site, 1), long)
     assert state(page, site)[long[:40]] == ["1"]
+
+
+def test_stops_after_five_failures_in_a_row_but_not_for_tracks_you_own(page, site):
+    setup(page, site, (CART, []))
+    gone = [f"{site}/nothing-here-{i}.html" for i in range(6)]  # pages without a buy button or Download
+    ms = tracks(site, 1, "owned1", "owned2", "owned3", "owned4", "owned5", 2)
+    ms += [BeatportMatch(track_id=900 + i, url=u, artists="A", name=f"Gone {i}") for i, u in enumerate(gone)]
+    ms += tracks(site, 3)
+    logs = fill(page, ms, CART)
+    assert state(page, site)[CART] == ["1", "2"]  # five owned tracks in a row don't stop it
+    assert all("you own it already" in m.cart_error for m in ms[1:6])
+    assert [bool(m.cart_error) for m in ms[7:]] == [True] * 5 + [False, False]  # stopped after the fifth
+    assert any("the last 5 tracks all failed" in x for x in logs)

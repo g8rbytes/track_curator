@@ -39,6 +39,22 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    the ones search ranks highly. A single set (`[Artist @ Event 2026]`) takes the best-matching long
    upload. A SoundCloud URL works too, and `--sc-link URL` next to a request uses that upload
    instead of searching for it. Without a request, the run and its cart are named after the upload.
+
+   **A playlist is the list of mixes.** Give a SoundCloud playlist (`soundcloud.com/<user>/sets/<name>`)
+   as `--sc-link` or on its own, and every upload in it is read under its exact title:
+
+   ```
+   track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/funkergreg/sets/viper-radio --cart
+   track-curator run https://soundcloud.com/funkergreg/sets/viper-radio --cart    # every mix, cart viper_radio
+   track-curator tracklist --sc-link https://soundcloud.com/funkergreg/sets/viper-radio --no-1001  # check first
+   ```
+
+   With a range, the uploads whose titles carry those episode numbers are picked (both parts of a
+   two-part episode; "Part 2" never counts as the episode number when the title has another one).
+   When most titles have no number, the range counts positions in the playlist instead. The run's
+   log lists the uploads it left out, and an episode number with no upload is looked up on
+   1001Tracklists like a missing series episode. Without a range, every upload is read, in
+   playlist order, and the run and cart are named after the playlist.
 2. **Read "Behind this track".** A tracklist is taken from the description when it has a
    `Tracklist`/`Playlist`/`TL` header (fuzzy) or at least 3 numbered/timestamped `Artist - Title` lines.
    `w/` lines are kept as layered tracks; `ID - ID`, `ID`, `??`, `TBA` count as IDs. Cue times
@@ -92,13 +108,13 @@ The report ends with every free download in one list of links, for clicking thro
 | `--cart-name NAME` | use this cart name instead (also on `track-curator cart`) |
 | `--default-cart` | press each track's buy button instead, which adds to your default cart |
 | `--browser` | use a real browser window if 1001Tracklists shows a bot check (solve it once) |
-| `--sc-link URL` | use this SoundCloud upload instead of searching for the set |
+| `--sc-link URL` | use this SoundCloud upload instead of searching for the set, or a playlist of sets |
 | `--setlist FILE` | use your own tracklist, one track per line (`-` reads stdin) |
 | `--tracklist-url URL` | use this 1001Tracklists page instead of searching |
 | `-f sets.txt` | one request per line |
 | `--no-download`, `--no-beatport`, `--no-1001`, `--skip-layers` | skip a stage |
 | `--offline` | only use cached pages (everything fetched is cached for 7 days in `~/.track-curator/cache`) |
-| `track-curator tracklist "[...]"` | just print the tracklist |
+| `track-curator tracklist "[...]"` | just print the tracklist (`--sc-link`, `--no-1001` and `--offline` work here too) |
 
 ## Known limits
 
