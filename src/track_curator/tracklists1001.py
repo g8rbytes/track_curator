@@ -1,8 +1,9 @@
 """1001Tracklists: find a mix's tracklist page and read its tracks.
 
-1001Tracklists runs bot protection. Plain HTTP is tried first; if the site serves a
-check, a real browser window (Playwright, optional) is used so you can clear it once.
-If search can't find the set, pass its URL directly (see README).
+1001Tracklists runs bot protection. Plain HTTP is tried first; once the site serves a
+check or refuses (401/403/429), a real browser window (Playwright, --browser) fetches the
+pages instead, and what it fetched is cached. If search can't find the set, pass its URL
+directly (see README).
 """
 from __future__ import annotations
 
@@ -12,13 +13,16 @@ from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from .http import Blocked, Http
+from .http import Blocked, Http, status_of
 from .models import TrackEntry
-from .textmatch import similarity
+from .textmatch import normalize, similarity
 from .tracklist_parser import is_id_text, parse_tracklist, split_artist_title, strip_timestamps
 
 BASE = "https://www.1001tracklists.com"
 MATCH = 65
+
+
+REFUSED = (401, 403, 429)  # statuses 1001Tracklists answers scripts with once it has had enough
 
 
 class Tracklists1001:
@@ -26,46 +30,90 @@ class Tracklists1001:
         self.http = http
         self._browser_factory = browser_factory
         self._browser = None
+        self._refused = False  # the site refused a plain request in this run: stop sending them
         self._browser_fails = 0  # pages in a row the browser couldn't get past the check on
 
-    def _html(self, url: str, data: Optional[dict] = None, wait: Optional[str] = None) -> str:
+    def _fetch(self, url: str, data: Optional[dict] = None) -> str:
+        """The page from the cache, else by plain HTTP. Raises Blocked when the site refuses."""
         method = "POST" if data else "GET"
+        hit = self.http.cached(url, data=data, method=method)
+        if hit is not None:
+            return hit
+        if self._refused:
+            raise Blocked("1001Tracklists refused this run's requests earlier")
         try:
             return self.http.text(url, data=data, method=method)
         except Blocked:
+            self._refused = True
+            raise
+        except Exception as e:
+            if status_of(e) in REFUSED:  # "401 Unauthorized" / "403 Forbidden", whatever the page says
+                self._refused = True
+                raise Blocked(f"1001Tracklists answered {_first_line(e)}") from e
+            raise
+
+    def _html(self, url: str, data: Optional[dict] = None, wait: Optional[str] = None,
+              patience_s: int = 180, counts: bool = True) -> str:
+        """The page, in a real browser window when the site blocks plain requests (with
+        --browser). `patience_s`: how long to wait for someone to clear a check in the window.
+        `counts`: whether failing here counts toward giving up on the browser."""
+        try:
+            return self._fetch(url, data)
+        except Blocked:
             if not self._browser_factory or self._browser_fails >= 2:
                 raise  # no browser, or it failed on the last two pages: don't wait minutes on each
-            if self._browser is None:
-                self._browser = self._browser_factory()
-            try:
-                # browser path: the site's GET search page stands in for the search form
-                html = self._browser.html(f"{BASE}/search/result.php?" + urlencode(data) if data else url,
-                                          wait_selector=wait)
-            except Exception as e:
-                self._browser_fails += 1
-                raise Blocked(f"the browser window didn't get past 1001Tracklists' check either ({e})"[:300]) from e
-            self._browser_fails = 0
-            self.http.remember(url, html, data=data, method=method)  # later runs skip the browser
-            return html
+        if self._browser is None:
+            self._browser = self._browser_factory()
+        try:
+            # browser path: the site's GET search page stands in for the search form
+            html = self._browser.html(f"{BASE}/search/result.php?" + urlencode(data) if data else url,
+                                      wait_selector=wait, human_timeout_s=patience_s)
+        except Exception as e:
+            self._browser_fails += counts
+            raise Blocked(f"the browser window didn't get past 1001Tracklists' check either ({_first_line(e)})") from e
+        self._browser_fails = 0
+        self.http.remember(url, html, data=data, method="POST" if data else "GET")  # later runs skip the browser
+        return html
 
     # -- search -----------------------------------------------------------------
-    def search(self, query: str, episode: Optional[int] = None) -> Optional[str]:
-        """Best-matching tracklist URL for a set name, or None."""
-        candidates: list[tuple[str, str]] = []
+    def search(self, query: str, episode: Optional[int] = None, show: str = "") -> Optional[str]:
+        """Best-matching tracklist URL for a set name, or None.
+
+        `show` is the series the set belongs to ("Viper Radio"): when the set's name carries it,
+        a page must carry it too, so another show's episode with the same number never wins.
+        The site's search is asked first, then again for "<show> <number>", then the web.
+        """
+        queries = [query]
+        if show and episode is not None:
+            queries += [f"{show} {episode:03d}", f"{show} {episode}"]
+        queries = list(dict.fromkeys(q.strip() for q in queries if q.strip()))
+        cands: list[tuple[str, str]] = []
+        for q in queries:
+            cands += self._site_search(q)
+            pick = pick_tracklist(cands, query, episode, show)
+            if pick:
+                return pick
+        for q in queries[:2]:
+            cands += self._web_search(q)
+            pick = pick_tracklist(cands, query, episode, show)
+            if pick:
+                return pick
+        if self._refused and self._browser_factory and self._browser_fails < 2:
+            # Last resort: the site's search page in the browser window, without waiting long.
+            try:
+                html = self._html(f"{BASE}/search/result.php", data=_search_form(queries[-1]),
+                                  wait="a[href*='/tracklist/']", patience_s=20, counts=False)
+                cands += _tracklist_links(html, BASE)
+            except Exception:
+                pass
+        return pick_tracklist(cands, query, episode, show)
+
+    def _site_search(self, query: str) -> list[tuple[str, str]]:
+        """Tracklist links from the site's own search, by plain HTTP only (no browser)."""
         try:
-            html = self._html(
-                f"{BASE}/search/result.php",
-                data={"main_search": query, "search_selection": "9"},
-                wait="a[href*='/tracklist/']",
-            )
-            candidates += _tracklist_links(html, BASE)
-        except Blocked:
-            pass
+            return _tracklist_links(self._fetch(f"{BASE}/search/result.php", data=_search_form(query)), BASE)
         except Exception:
-            pass
-        # The site's own results first; a web search when none of them is this set.
-        return pick_tracklist(candidates, query, episode) or pick_tracklist(
-            candidates + self._web_search(query), query, episode)
+            return []
 
     def _web_search(self, query: str) -> list[tuple[str, str]]:
         """Fallback: a web search restricted to 1001tracklists.com."""
@@ -96,6 +144,14 @@ class Tracklists1001:
             self._browser = None
 
 
+def _search_form(query: str) -> dict:
+    return {"main_search": query, "search_selection": "9"}
+
+
+def _first_line(e: Exception) -> str:
+    return (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+
+
 def _tracklist_links(html: str, base: str) -> list[tuple[str, str]]:
     soup = BeautifulSoup(html, "html.parser")
     out, seen = [], set()
@@ -119,11 +175,21 @@ def label_numbers(label: str) -> set[int]:
     return {int(n) for n in re.findall(r"\d+", _YEAR.sub(" ", _DATE.sub(" ", label)))}
 
 
-def pick_tracklist(cands: list[tuple[str, str]], query: str, episode: Optional[int]) -> Optional[str]:
+def has_name(text: str, name: str) -> bool:
+    """Whether every word of `name` appears in `text` ("Viper Radio" in "futurebound-viper-radio-013")."""
+    words = [w for w in normalize(name).split() if len(w) > 1]
+    flat = normalize(text).replace(" ", "")
+    return bool(words) and all(w in flat for w in words)
+
+
+def pick_tracklist(cands: list[tuple[str, str]], query: str, episode: Optional[int], show: str = "") -> Optional[str]:
+    must = show if show and has_name(query, show) else ""
     best, best_s = None, 0.0
     for url, text in cands:
         slug = urlparse(url).path.rstrip("/").split("/")[-1].removesuffix(".html").replace("-", " ")
         label = f"{text} {slug}"
+        if must and not has_name(label, must):
+            continue  # another show's episode
         s = similarity(query, label)
         if episode is not None:
             s += 15 if episode in label_numbers(label) else -40

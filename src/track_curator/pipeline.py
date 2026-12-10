@@ -108,7 +108,7 @@ class Curator:
             reason = "no tracklist on SoundCloud" if not sc_tracks else f"{ratio:.0%} IDs on SoundCloud"
             try:
                 url = ep.tracklist_url_1001 or self.tl.search(
-                    ep.soundcloud_title or req.query, ep.number
+                    ep.soundcloud_title or req.query, ep.number, show=ep.show
                 )
                 if url:
                     ep.tracklist_url_1001 = url

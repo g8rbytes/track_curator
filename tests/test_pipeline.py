@@ -45,7 +45,7 @@ class FakeTL:
     def __init__(self):
         self.calls = []
 
-    def search(self, q, n):
+    def search(self, q, n, show=""):
         self.calls.append(q)
         return "https://www.1001tracklists.com/tracklist/x/deep-cuts-007.html"
 

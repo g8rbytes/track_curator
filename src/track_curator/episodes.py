@@ -57,6 +57,7 @@ def find_series(sc: SoundCloud, req: Request, log=print) -> list[Episode]:
         n = episode_number(t.get("title", ""), req.query)
         if n in wanted and n not in found:
             found[n] = _episode(req.query, n, t)
+            found[n].show = req.query
 
     hits = sc.search_tracks(req.query, limit=50)
     for t in hits:
@@ -82,7 +83,7 @@ def find_series(sc: SoundCloud, req: Request, log=print) -> list[Episode]:
             out.append(found[n])
         else:
             log(f"  ! episode {n} not found on SoundCloud; will try 1001Tracklists")
-            out.append(Episode(label=f"{req.query} #{n}", number=n))
+            out.append(Episode(label=f"{req.query} #{n}", number=n, show=req.query))
     return out
 
 
@@ -123,7 +124,7 @@ def find_playlist(pl: dict, req: Request, log=print) -> list[Episode]:
         hits = [t for t, m in zip(live, nums) if m == n]
         if not hits:
             log(f"  ! no upload in the playlist is episode {n}; will try 1001Tracklists")
-            out.append(Episode(label=f"{show} #{n}", number=n, notes=["not in the playlist"]))
+            out.append(Episode(label=f"{show} #{n}", number=n, show=show, notes=["not in the playlist"]))
         for i, t in enumerate(hits, 1):
             ep = _playlist_episode(t, show, n, n)
             if len(hits) > 1:
@@ -141,7 +142,7 @@ def _playlist_episode(t: dict, show: str, label_n: Optional[int] = None, number:
     exact title. `number` is the episode number its title carries, for 1001Tracklists."""
     title = t.get("title") or ""
     ep = _episode(f"{show} #{label_n}" if label_n is not None and show else title, None, t)
-    ep.number = number
+    ep.number, ep.show = number, show
     return ep
 
 

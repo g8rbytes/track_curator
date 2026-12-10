@@ -81,6 +81,7 @@ class Episode:
 
     label: str  # what the user asked for, e.g. "LUMBERJVCK's Deep Cuts #7"
     number: Optional[int] = None
+    show: str = ""  # the series it is an episode of, e.g. "Viper Radio" ("" for a one-off set)
     soundcloud_url: str = ""
     soundcloud_title: str = ""
     description: str = ""

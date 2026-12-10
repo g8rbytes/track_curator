@@ -14,18 +14,28 @@ URL = f"{BASE}/tracklist/rm4wkmk/futurebound-viper-radio-008-2021-10-25.html"
 
 
 class Resp:
-    def __init__(self, text, status=200, ctype="text/html; charset=utf-8"):
-        self.text, self.status_code, self.headers, self.url = text, status, {"content-type": ctype}, URL
+    def __init__(self, text, status=200, ctype="text/html; charset=utf-8", url=URL):
+        self.text, self.status_code, self.headers, self.url = text, status, {"content-type": ctype}, url
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise RuntimeError(self.status_code)
+            import requests
+
+            raise requests.HTTPError(f"{self.status_code} Client Error: Refused for url: {self.url}", response=self)
 
 
 def http_answering(tmp_path: Path, *bodies) -> Http:
+    """Answers each request with the next body; an int answers with that status instead."""
     h = Http(cache_dir=tmp_path, min_interval=0)
     answers = list(bodies)
-    h.s.request = lambda *a, **k: Resp(answers.pop(0))
+    h.requests = []
+
+    def request(method, url, **kw):
+        h.requests.append(url)
+        a = answers.pop(0)
+        return Resp("<html>Unauthorized</html>", status=a, url=url) if isinstance(a, int) else Resp(a, url=url)
+
+    h.s.request = request
     return h
 
 
@@ -54,7 +64,7 @@ class FakeBrowser:
     def __init__(self):
         self.urls = []
 
-    def html(self, url, wait_selector=None):
+    def html(self, url, wait_selector=None, human_timeout_s=180):
         self.urls.append(url)
         return PAGE
 
@@ -105,7 +115,7 @@ def test_search_falls_back_to_the_web_when_no_site_result_is_the_set(tmp_path: P
 
 def test_a_browser_that_cant_get_through_is_given_up_after_two_pages(tmp_path: Path):
     class StuckBrowser(FakeBrowser):
-        def html(self, url, wait_selector=None):
+        def html(self, url, wait_selector=None, human_timeout_s=180):
             self.urls.append(url)
             raise TimeoutError("waited 180s for div.tlpItem")
 
@@ -115,3 +125,51 @@ def test_a_browser_that_cant_get_through_is_given_up_after_two_pages(tmp_path: P
         with pytest.raises(Blocked):
             tl.tracklist(URL)
     assert len(browser.urls) == 2  # the third page doesn't wait on the browser again
+
+
+def test_refused_requests_go_to_the_browser_and_are_not_sent_again(tmp_path: Path):
+    other = URL.replace("rm4wkmk", "other").replace("008", "009")
+    cached = URL.replace("rm4wkmk", "cached").replace("008", "010")
+    browser = FakeBrowser()
+    h = http_answering(tmp_path, 401)
+    h.remember(cached, PAGE)  # fetched by an earlier run
+    tl = Tracklists1001(h, browser_factory=lambda: browser)
+    assert len(tl.tracklist(URL)) == 2  # 401 Unauthorized: the browser fetched it
+    assert len(tl.tracklist(other)) == 2  # straight to the browser, no plain request first
+    assert len(tl.tracklist(cached)) == 2  # the cache still answers without the browser
+    assert h.requests == [URL] and browser.urls == [URL, other]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_without_a_browser_a_refusal_is_reported_as_blocked(tmp_path: Path, status, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)  # 429 is retried with backoff first
+    tl = Tracklists1001(http_answering(tmp_path, status, status, status))
+    with pytest.raises(Blocked, match=str(status)):
+        tl.tracklist(URL)
+
+
+def test_the_show_name_must_be_on_the_page():
+    from track_curator.tracklists1001 import has_name
+
+    base = f"{BASE}/tracklist"
+    cands = [(f"{base}/r/rymszak-rymszak-radio-episode-013-2026-03-31.html", "Rymszak - Rymszak Radio Episode 013"),
+             (f"{base}/a/rawkng-afterpresent-radio-episode-017-2019-08-07.html", "Rawkng - AfterPresent Radio Episode 017")]
+    q = "Futurebound Presents Viper Radio Episode {:03d}"
+    assert pick_tracklist(cands, q.format(13), 13, show="Viper Radio") is None
+    assert pick_tracklist(cands, q.format(17), 17, show="Viper Radio") is None
+    right = (f"{base}/v/futurebound-viper-radio-013-2022-01-21.html", "Futurebound - Viper Radio 013")
+    assert pick_tracklist(cands + [right], q.format(13), 13, show="Viper Radio") == right[0]
+    # a show name the set's own title doesn't carry (a playlist called "Best Of") isn't required
+    assert pick_tracklist([right], q.format(13), 13, show="Best Of") == right[0]
+    assert has_name("lumberjvck-deep-cuts-007-2025", "LUMBERJVCK's Deep Cuts")
+    assert not has_name("rymszak radio episode 013", "Viper Radio")
+
+
+def test_search_asks_again_for_show_and_number(tmp_path: Path):
+    other_show = "<a href='/tracklist/r/rymszak-rymszak-radio-episode-013-2026-03-31.html'>Rymszak Radio Episode 013</a>"
+    right = "<a href='/tracklist/v/futurebound-viper-radio-013-2022-01-21.html'>Futurebound - Viper Radio 013</a>"
+    h = http_answering(tmp_path, other_show, right)
+    tl = Tracklists1001(h)
+    got = tl.search("Futurebound Presents Viper Radio Episode 013", 13, show="Viper Radio")
+    assert got == f"{BASE}/tracklist/v/futurebound-viper-radio-013-2022-01-21.html"
+    assert len(h.requests) == 2  # the title, then "Viper Radio 013"

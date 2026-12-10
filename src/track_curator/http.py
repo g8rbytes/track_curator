@@ -25,6 +25,17 @@ class Blocked(Exception):
     """The site answered with a bot wall / captcha instead of content."""
 
 
+def status_of(e: Exception) -> Optional[int]:
+    """The HTTP status an error from Http.text is about, if any."""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    if code is None:
+        import re
+
+        m = re.match(r"\s*(\d{3})\b", str(e))
+        code = int(m.group(1)) if m else None
+    return code
+
+
 class Http:
     def __init__(
         self,
@@ -69,17 +80,10 @@ class Http:
         headers: Optional[dict] = None,
     ) -> str:
         key = self._key(method, url, params, data)
-        if cache and key.exists():
-            try:
-                entry = json.loads(key.read_text())
-            except ValueError:  # half-written by an interrupted run
-                entry = {"t": 0}
-                key.unlink(missing_ok=True)
-            if "body" in entry and _is_wait_page(entry["body"]):
-                entry = {"t": 0}  # a bot check that older versions cached as the page
-                key.unlink(missing_ok=True)
-            if "body" in entry and (self.offline or time.time() - entry["t"] < self.ttl):
-                return entry["body"]
+        if cache:
+            hit = self._read(key)
+            if hit is not None:
+                return hit
         if self.offline:
             raise ConnectionError(f"offline and not cached: {url}")
         last_err: Exception | None = None
@@ -92,7 +96,7 @@ class Http:
                 time.sleep(2**attempt)
                 continue
             if r.status_code == 429 or r.status_code >= 500:
-                last_err = requests.HTTPError(f"{r.status_code} for {r.url}")
+                last_err = requests.HTTPError(f"{r.status_code} for {r.url}", response=r)
                 time.sleep(2 ** (attempt + 1))
                 continue
             if r.status_code in (403, 503) and _looks_blocked(r.text):
@@ -106,6 +110,28 @@ class Http:
                 self._store(key, r.url, r.text)
             return r.text
         raise last_err or RuntimeError(url)
+
+    def cached(self, url: str, params: Optional[dict] = None, data: Optional[dict] = None,
+               method: str = "GET") -> Optional[str]:
+        """The cached answer to this request, if there is a fresh one; never goes online."""
+        return self._read(self._key(method, url, params, data))
+
+    def _read(self, key: Path) -> Optional[str]:
+        if not key.exists():
+            return None
+        try:
+            entry = json.loads(key.read_text())
+        except ValueError:  # half-written by an interrupted run
+            key.unlink(missing_ok=True)
+            return None
+        if "body" not in entry:
+            return None
+        if _is_wait_page(entry["body"]):  # a bot check that older versions cached as the page
+            key.unlink(missing_ok=True)
+            return None
+        if self.offline or time.time() - entry.get("t", 0) < self.ttl:
+            return entry["body"]
+        return None
 
     def remember(self, url: str, body: str, params: Optional[dict] = None, data: Optional[dict] = None,
                  method: str = "GET") -> None:
