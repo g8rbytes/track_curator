@@ -234,10 +234,17 @@ def cmd_login(a) -> int:
     if a.reset:
         shutil.rmtree(DEFAULT_HOME / "browser", ignore_errors=True)
         print("Cleared the saved browser profile.")
+    from .beatport import CARTS_URL, _poll, logged_out
+
     b = Browser()
     try:
         b.page.goto("https://www.beatport.com/", wait_until="domcontentloaded")
         input("Log in to Beatport in the browser window, then press Enter here to save the login... ")
+        b.page.goto(CARTS_URL, wait_until="domcontentloaded")
+        if not _poll(b.page, lambda: not logged_out(b.page), 8):
+            print("Beatport still shows you logged out in that window: run track-curator login again.")
+            return 1
+        print("Logged in: the cart step will use this login.")
     finally:
         b.close()
     return 0

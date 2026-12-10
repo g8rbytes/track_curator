@@ -110,7 +110,9 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    pass, Extended Mix beats Original Mix. The report shows the Beatport track that was picked
    and why, and for misses the closest result and why it was rejected.
 6. **Cart.** `--cart` opens a browser window, lets you log in once, and finds your Beatport cart
-   named after the request, creating it in Cart Preferences the first time.
+   named after the request, creating it in Cart Preferences the first time. If Beatport still shows
+   you logged out after that prompt, the step stops at once and says so: run `track-curator login`
+   (it checks the login before saving it), then the cart step again.
    `"[LUMBERJVCK's Deep Cuts, 18-18]"` gives the cart `lumberjvcks_deep_cuts_18_18`. On each
    track's page it then clicks the down arrow next to the buy button and ticks that cart, the
    way you would. The buy button itself is never pressed, your default cart stays as it is,

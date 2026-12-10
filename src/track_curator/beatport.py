@@ -453,6 +453,34 @@ _BOX_STATE_JS = "() => {" + _JS_LIB + r"""
 }"""
 
 
+class NotLoggedIn(RuntimeError):
+    """Beatport shows you logged out in the tool's browser window."""
+
+
+LOGGED_OUT = ("Beatport shows you logged out in the tool's browser window, so no tracks were added. Run "
+              "`track-curator login`, log in in the window it opens and press Enter, then run the cart step "
+              "again (if logging in keeps failing there, `track-curator login --reset` starts a fresh profile).")
+
+_LOG_IN_JS = "() => {" + _JS_LIB + r"""
+  return [...document.querySelectorAll('a, button, [role=button]')]
+    .some(e => !e.closest(CONSENT) && shown(e) && /^log\s*in$/i.test(text(e)));
+}"""
+
+
+def logged_out(page) -> bool:
+    """Whether Beatport shows you logged out: an account page sent you to the home page or a
+    login page (".../?next=/account/carts"), or the page offers "Log In" and lists no carts."""
+    url = page.url.lower()
+    if "next=" in url or "login" in url or "/auth/" in url:
+        return True
+    if _header_carts(page):
+        return False
+    try:
+        return bool(page.evaluate(_LOG_IN_JS))
+    except Exception:
+        return False
+
+
 def _header_carts(page) -> list[dict]:
     """Your carts with their item counts, from the hidden cart list in Beatport's header."""
     try:
@@ -786,10 +814,10 @@ def fill_cart(
     page = browser.page
     page.goto(CARTS_URL if cart_name else WEB, wait_until="domcontentloaded")
     ask("  Log in to Beatport in the browser window if you aren't already, then press Enter here... ")
-    if "/auth/error" in page.url or "login" in page.url:
-        raise RuntimeError(
-            "Beatport login didn't complete. Run `track-curator login --reset` and log in again."
-        )
+    if logged_out(page):  # if you logged in just now, the page may still show the old state
+        page.goto(CARTS_URL if cart_name else WEB, wait_until="domcontentloaded")
+        if not _poll(page, lambda: not logged_out(page), 8):
+            raise NotLoggedIn(LOGGED_OUT)
     if not cart_name:
         _fill_default(page, matches, log)
         return

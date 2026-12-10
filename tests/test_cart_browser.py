@@ -168,3 +168,19 @@ def test_stops_after_five_failures_in_a_row_but_not_for_tracks_you_own(page, sit
     assert all("you own it already" in m.cart_error for m in ms[1:6])
     assert [bool(m.cart_error) for m in ms[7:]] == [True] * 5 + [False, False]  # stopped after the fifth
     assert any("the last 5 tracks all failed" in x for x in logs)
+
+
+def test_a_logged_out_window_stops_at_once_and_says_how_to_log_in(page, site, monkeypatch):
+    monkeypatch.setattr(B, "CARTS_URL", f"{site}/home.html?next=/account/carts")  # where Beatport sends you
+    asked, ms = [], tracks(site, 1)
+    with pytest.raises(B.NotLoggedIn, match="track-curator login"):
+        B.fill_cart(ms, Window(page), cart_name=CART, log=lambda *_: None, ask=asked.append)
+    assert len(asked) == 1 and not ms[0].in_cart  # no second prompt to make the cart by hand
+
+
+def test_logged_out_and_logged_in_pages_are_told_apart(page, site):
+    page.goto(f"{site}/home.html")  # "Log In" on the page, no carts in the header
+    assert B.logged_out(page)
+    setup(page, site)
+    page.goto(f"{site}/carts.html")
+    assert not B.logged_out(page)
