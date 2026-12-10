@@ -46,3 +46,10 @@ def similarity(a: str, b: str) -> float:
 def slugify(s: str) -> str:
     s = normalize(s)
     return re.sub(r"\s+", "-", s)[:80] or "set"
+
+
+def has_name(text: str, name: str) -> bool:
+    """Whether every word of `name` appears in `text` ("Viper Radio" in "futurebound-viper-radio-013")."""
+    words = [w for w in normalize(name).split() if len(w) > 1]
+    flat = normalize(text).replace(" ", "")
+    return bool(words) and all(w in flat for w in words)

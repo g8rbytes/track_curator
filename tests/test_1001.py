@@ -109,7 +109,7 @@ def test_search_falls_back_to_the_web_when_no_site_result_is_the_set(tmp_path: P
     site = ("<a href='/tracklist/a/futurebound-viper-radio-010-2021-12-17.html'>Futurebound - Viper Radio 010</a>")
     tl = Tracklists1001(http_answering(tmp_path, site))
     right = f"{BASE}/tracklist/z/futurebound-viper-radio-017-2022-03-18.html"
-    monkeypatch.setattr(tl, "_web_search", lambda q: [(right, "Futurebound - Viper Radio 017 2022-03-18")])
+    monkeypatch.setattr(tl, "_web_search", lambda q, offline=False: [(right, "Futurebound - Viper Radio 017 2022-03-18")])
     assert tl.search("Futurebound Presents Viper Radio Episode 017", 17) == right
 
 
@@ -173,3 +173,16 @@ def test_search_asks_again_for_show_and_number(tmp_path: Path):
     got = tl.search("Futurebound Presents Viper Radio Episode 013", 13, show="Viper Radio")
     assert got == f"{BASE}/tracklist/v/futurebound-viper-radio-013-2022-01-21.html"
     assert len(h.requests) == 2  # the title, then "Viper Radio 013"
+
+
+def test_offline_reads_only_what_an_earlier_run_fetched(tmp_path: Path):
+    from track_curator.tracklists1001 import NotCached
+
+    h = http_answering(tmp_path)  # any request would fail: there are no answers
+    tl = Tracklists1001(h, browser_factory=lambda: pytest.fail("no browser offline"))
+    assert tl.search("Futurebound Presents Viper Radio Episode 008", 8, show="Viper Radio", offline=True) is None
+    with pytest.raises(NotCached):
+        tl.tracklist(URL, offline=True)
+    h.remember(URL, PAGE)
+    assert len(tl.tracklist(URL, offline=True)) == 2 and h.requests == []
+

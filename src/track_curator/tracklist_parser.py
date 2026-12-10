@@ -178,6 +178,77 @@ def parse_setlist(text: str) -> tuple[list[TrackEntry], list[str]]:
     return entries, [l.strip() for l in body if parse_line(l, numbers) is None]
 
 
+# Show notes (a podcast episode's description) list tracks between prose and segment headings.
+_INVISIBLE = dict.fromkeys(map(ord, "\u2060\u200b\u200c\u200d\ufeff\u00ad"), None)  # word joiners in "1. Artist"
+_QUOTES = "'\"‘’“”"
+_LEAD_QUOTED = re.compile(rf"^[{_QUOTES}][^{_QUOTES}]{{1,40}}[{_QUOTES}]\s*[:\-–]?\s*")  # "‘Future Fire’ Artist"
+_SEGMENTS = {"in the mix", "guest mix", "mix", "intro", "outro", "interview", "future fire", "futures fire"}
+_PROSE_WORDS = 18  # a line longer than this is a sentence, not "Artist - Title"
+
+
+def parse_notes(text: str, show: str = "", source: str = "podcast") -> list[TrackEntry]:
+    """Tracks from a show's own episode notes, where they are often listed without numbers
+    and without a "Tracklist" header, between paragraphs and segment headings. Every line
+    that reads as "Artist - Title" counts, except the lines that carry the show's name (the
+    episode title, the intro), headings ("'In The Mix': Mollie Collins", "Future Fire:"),
+    segment names ("MXTR - In The Mix") and sentences. A line that starts with "(" finishes
+    the line above it ("(Modest Intentions Remix)" on a line of its own)."""
+    from .textmatch import has_name, normalize
+
+    lines: list[str] = []
+    for raw in (text or "").translate(_INVISIBLE).replace("\u00a0", " ").replace("\r", "").split("\n"):
+        line = re.sub(r"^\s*[>»]+\s*", "", raw).strip()  # ">> Artist - Title"
+        if not line or line.strip("-–— ") == "":
+            continue
+        if line.startswith("(") and lines:
+            lines[-1] += " " + line
+            continue
+        lines += _run_on(line)
+    kept = [
+        l for l in lines
+        if not (l[0] in _QUOTES or l.endswith(":") or len(l.split()) > _PROSE_WORDS or (show and has_name(l, show)))
+    ]
+    entries = []
+    for e in _entries(_counted(kept), source, listed=True, numbers=False):
+        e.artist = _LEAD_QUOTED.sub("", e.artist).strip()
+        if not e.artist or normalize(e.artist) in _SEGMENTS or normalize(e.title) in _SEGMENTS:
+            continue
+        if len(e.artist.split()) > 10:  # "60mins of the freshest Drum & Bass ... - hosted by X"
+            continue
+        e.position = len([x for x in entries if not x.is_layer]) + (0 if e.is_layer else 1)
+        entries.append(e)
+    return entries if len(entries) >= MIN_TRACKS else []
+
+
+_BARE_NUM = re.compile(r"^(\d{1,3})\s+(?=\S)")
+
+
+def _counted(lines: list[str]) -> list[str]:
+    """Mark a bare leading number ("1 Artist - Title") as a track number ("1. Artist - Title")
+    when the numbered line before or after it counts on from it, so "4 Strings - Day Time" in
+    an unnumbered list keeps its 4."""
+    nums = [(i, int(m.group(1))) for i, l in enumerate(lines) if (m := _BARE_NUM.match(l))]
+    out = list(lines)
+    for k, (i, n) in enumerate(nums):
+        before = nums[k - 1][1] if k else None
+        after = nums[k + 1][1] if k + 1 < len(nums) else None
+        if before == n - 1 or after == n + 1:
+            out[i] = _BARE_NUM.sub(lambda m: m.group(1) + ". ", lines[i], count=1)
+    return out
+
+
+def _run_on(line: str) -> list[str]:
+    """"19. A - B 20. C - D" (two numbered tracks on one line) -> ["19. A - B", "20. C - D"]."""
+    m = re.match(r"\s*(\d{1,3})\.\s", line)
+    if not m:
+        return [line]
+    nxt = re.search(rf"\s(?={int(m.group(1)) + 1}\.\s)", line[m.end():])
+    if not nxt:
+        return [line]
+    cut = m.end() + nxt.start()
+    return [line[:cut].strip()] + _run_on(line[cut:].strip())
+
+
 def _entries(lines: list[str], source: str, listed: bool, numbers: bool = True) -> list[TrackEntry]:
     """Tracklist lines -> entries. listed: the lines are known to be a tracklist (they follow a
     header, or the user gave them), so un-numbered "Artist - Title" lines count too."""

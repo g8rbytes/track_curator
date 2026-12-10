@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 from .beatport import Beatport
 from .episodes import find_playlist, find_series, find_set
+from .feeds import Podcasts
 from .freedl import beatport_link, find_free_download
 from .http import Blocked, Http
 from .inputs import Request
@@ -16,7 +17,7 @@ from .progress import Progress
 from .soundcloud import SoundCloud, clean_url
 from .textmatch import normalize, similarity
 from .tracklist_parser import id_ratio, parse_tracklist
-from .tracklists1001 import Tracklists1001
+from .tracklists1001 import NotCached, Tracklists1001
 
 ID_THRESHOLD = 0.5  # more IDs than this on SoundCloud -> also ask 1001Tracklists
 
@@ -29,6 +30,8 @@ class Options:
     use_1001: bool = True
     browser: bool = False  # allow a real browser window for bot checks
     include_layers: bool = True
+    use_feed: bool = True  # read the show's podcast feed for tracklists SoundCloud lacks
+    feed_url: str = ""  # that feed's address, instead of looking it up by the show's name
 
 
 @dataclass
@@ -65,13 +68,34 @@ class Curator:
         self.http = http or Http()
         self.log = log
         self.sc = SoundCloud(self.http)
-        browser_factory = None
-        if opts.browser:
+        # One browser window for every site (--browser): its profile, which keeps your
+        # Beatport login, can only be open once, and opening it once saves time.
+        self._browser = None
+        self._browser_error: Optional[Exception] = None
+        window = self.browser_window if opts.browser else None
+        self.tl = Tracklists1001(self.http, browser_factory=window)
+        self.bp = Beatport(self.http, browser_factory=window)
+        self.feeds = Podcasts(self.http, url=opts.feed_url, log=self.log) if opts.use_feed else None
+
+    def browser_window(self):
+        """The run's browser window, opened the first time a site needs it."""
+        if self._browser is None:
+            if self._browser_error is not None:  # don't try to open it again for every page
+                raise RuntimeError(f"the browser window didn't open: {self._browser_error}")
             from .browser import Browser
 
-            browser_factory = Browser
-        self.tl = Tracklists1001(self.http, browser_factory=browser_factory)
-        self.bp = Beatport(self.http)
+            try:
+                self._browser = Browser()
+            except Exception as e:
+                self._browser_error = e
+                raise
+        return self._browser
+
+    def close(self) -> None:
+        """Close the browser window, if a site needed one."""
+        b, self._browser = self._browser, None
+        if b is not None:
+            b.close()
 
     # -- step 1+2: episodes and their tracklists -----------------------------------
     def episodes(self, req: Request) -> list[Episode]:
@@ -101,31 +125,56 @@ class Curator:
             self.log(f"  {ep.label}: {len(ep.tracks)} track{'' if len(ep.tracks) == 1 else 's'} from your setlist")
             return
         sc_tracks = parse_tracklist(ep.description) if ep.description else []
-        ratio = id_ratio(sc_tracks)
+        tracks, used = sc_tracks, ["soundcloud"] if sc_tracks else []
+        has_feed = bool(self.feeds and ep.show and ep.number is not None)  # an episode of a show
+        if has_feed and (not tracks or id_ratio(tracks) > ID_THRESHOLD):
+            # The show's own episode notes, from its podcast feed
+            reason = "no tracklist on SoundCloud" if not tracks else f"{id_ratio(tracks):.0%} IDs on SoundCloud"
+            pod = self.feeds.episode(ep.show, ep.number)
+            if pod.tracks:
+                tracks = merge_tracklists(tracks, pod.tracks)
+                used.append("podcast")
+                ep.podcast_title = pod.title
+                self.log(f"  podcast feed ({reason}): {len(pod.tracks)} tracks from {pod.title!r}")
+            elif pod.title:
+                self.log(f"  podcast feed: {pod.title!r} lists no tracks")
+        ratio = id_ratio(tracks)
         tl_tracks: list[TrackEntry] = []
-        need_1001 = not sc_tracks or ratio > ID_THRESHOLD or bool(ep.tracklist_url_1001)
-        if need_1001 and self.opts.use_1001:
-            reason = "no tracklist on SoundCloud" if not sc_tracks else f"{ratio:.0%} IDs on SoundCloud"
+        need_1001 = not tracks or ratio > ID_THRESHOLD or bool(ep.tracklist_url_1001)
+        # The podcast's list is enough, but a 1001Tracklists page an earlier run fetched can
+        # still add tracks the notes leave out, at no cost: read it from the cache only.
+        cached_only = not need_1001 and "podcast" in used
+        if (need_1001 or cached_only) and self.opts.use_1001:
+            if cached_only:
+                reason = "fetched earlier, adding to the podcast's list"
+            elif tracks:
+                reason = f"{ratio:.0%} IDs in {' + '.join(used)}"
+            else:
+                reason = "no tracklist on SoundCloud" + (" or in the podcast feed" if has_feed else "")
             try:
                 url = ep.tracklist_url_1001 or self.tl.search(
-                    ep.soundcloud_title or req.query, ep.number, show=ep.show
+                    ep.soundcloud_title or ep.podcast_title or req.query, ep.number, show=ep.show, offline=cached_only
                 )
                 if url:
+                    if not cached_only:
+                        ep.tracklist_url_1001 = url  # linked in the report, even if the page won't load
+                    tl_tracks = self.tl.tracklist(url, offline=cached_only)
                     ep.tracklist_url_1001 = url
-                    tl_tracks = self.tl.tracklist(url)
                     self.log(f"  1001Tracklists ({reason}): {len(tl_tracks)} tracks from {url}")
-                else:
+                elif not cached_only:
                     ep.notes.append("no 1001Tracklists page found")
+            except NotCached:
+                pass  # no earlier run fetched it: the podcast's list stands
             except Blocked as e:
                 ep.notes.append(f"1001Tracklists blocked the request ({e})" + ("" if self.opts.browser else "; rerun with --browser"))
                 self.log(f"  ! {ep.notes[-1]}")
             except Exception as e:
                 ep.notes.append(f"1001Tracklists error: {e}")
                 self.log(f"  ! {ep.notes[-1]}")
-        ep.tracks = merge_tracklists(sc_tracks, tl_tracks)
-        ep.tracklist_source = (
-            "both" if sc_tracks and tl_tracks else "soundcloud" if sc_tracks else "1001tracklists" if tl_tracks else "none"
-        )
+        ep.tracks = merge_tracklists(tracks, tl_tracks)
+        if tl_tracks:
+            used.append("1001tracklists")
+        ep.tracklist_source = " + ".join(used) or "none"
         ids = sum(t.is_id for t in ep.tracks)
         self.log(f"  {ep.label}: {len(ep.tracks)} tracks ({ids} IDs) from {ep.tracklist_source}")
 
@@ -205,7 +254,7 @@ class Curator:
         try:
             return self._run(requests, raw, cart_name)
         finally:
-            self.tl.close()  # the browser window, if a bot check opened one
+            self.close()  # the browser window, if a site needed one
 
     def _run(self, requests: list[Request], raw: Optional[list[str]], cart_name: str) -> RunResult:
         result = RunResult(requests=list(raw or []), cart_name=cart_name)

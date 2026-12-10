@@ -12,11 +12,12 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 from typing import Any, Callable, Iterator, Optional
 
 from bs4 import BeautifulSoup
 
-from .http import Http
+from .http import Blocked, Http, status_of
 from .matching import MAX_RESULTS, beatport_candidate, judge, parse_spec, rank, search_queries
 from .models import BeatportMatch, TrackEntry
 from .textmatch import slugify
@@ -105,13 +106,46 @@ def track_url(t: dict) -> str:
     return f"{WEB}/track/{t['slug']}/{t['id']}"
 
 
+REFUSED = (401, 403, 429)
+
+
 class Beatport:
-    def __init__(self, http: Http):
+    def __init__(self, http: Http, browser_factory: Optional[Callable[[], Any]] = None):
         self.http = http
+        self._browser_factory = browser_factory  # the run's browser window, with --browser
+        self._refused = False  # Beatport turned a plain request away: use the browser from now on
+        self._browser_fails = 0
+
+    def _page(self, url: str, params: Optional[dict] = None) -> str:
+        """A beatport.com page: from the cache, by plain HTTP, or, once Beatport has turned plain
+        requests away (its bot check answers 403), from the browser window (--browser)."""
+        if not self._refused:
+            try:
+                return self.http.text(url, params=params)  # the cache first, then the site
+            except Exception as e:
+                if not (isinstance(e, Blocked) or status_of(e) in REFUSED):
+                    raise
+                self._refused = True
+        hit = self.http.cached(url, params=params)
+        if hit is not None:
+            return hit
+        if not self._browser_factory:
+            raise Blocked("Beatport turns this tool's searches away (a bot check); rerun with --browser")
+        if self._browser_fails >= 3:
+            raise Blocked("Beatport searches in the browser window failed 3 times in a row, so they stopped")
+        self.http.pace(url)
+        try:
+            html = self._browser_factory().get(url + ("?" + urlencode(params) if params else ""),
+                                               marker="__NEXT_DATA__", ready="script#__NEXT_DATA__")
+        except Exception as e:
+            self._browser_fails += 1
+            raise Blocked(f"the browser window couldn't load Beatport ({_first_line(e)})") from e
+        self._browser_fails = 0
+        self.http.remember(url, html, params=params)
+        return html
 
     def search(self, q: str) -> list[dict]:
-        html = self.http.text(f"{WEB}/search/tracks", params={"q": q})
-        return tracks_from_next_data(html)
+        return tracks_from_next_data(self._page(f"{WEB}/search/tracks", {"q": q}))
 
     def track(self, url: str) -> Optional[dict]:
         """The track a beatport.com/track/<slug>/<id> link points at, read from its page."""
@@ -119,7 +153,7 @@ class Beatport:
         if not m:
             return None
         tid = int(m.group(2))
-        html = self.http.text(f"{WEB}/track/{m.group(1)}/{tid}")
+        html = self._page(f"{WEB}/track/{m.group(1)}/{tid}")
         return next((t for t in tracks_from_next_data(html) if t["id"] == tid), None)
 
     def match(self, entry: TrackEntry, hint_url: Optional[str] = None) -> tuple[Optional[BeatportMatch], str]:

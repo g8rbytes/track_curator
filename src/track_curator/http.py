@@ -63,6 +63,10 @@ class Http:
         h = hashlib.sha256(json.dumps([method, url, params, data], sort_keys=True, default=str).encode())
         return self.cache_dir / f"{h.hexdigest()[:32]}.json"
 
+    def pace(self, url: str) -> None:
+        """Wait as a request to url's host would (for pages fetched another way)."""
+        self._wait(url)
+
     def _wait(self, url: str) -> None:
         host = urlparse(url).netloc
         dt = time.monotonic() - self._last.get(host, 0)
@@ -102,6 +106,7 @@ class Http:
             if r.status_code in (403, 503) and _looks_blocked(r.text):
                 raise Blocked(f"{urlparse(url).netloc} served a bot check ({r.status_code})")
             r.raise_for_status()
+            _xml_encoding(r)
             if "html" in r.headers.get("content-type", "html").lower() and _is_wait_page(r.text):
                 # A "please wait, you will be forwarded" page answers 200 but holds no content:
                 # never cache it, so a browser (--browser) can fetch the real page.
@@ -163,6 +168,19 @@ class Http:
                 for chunk in r.iter_content(1 << 16):
                     f.write(chunk)
         return path
+
+
+def _xml_encoding(r) -> None:
+    """Read XML (a podcast feed) sent without a charset as its first line says, else as UTF-8,
+    where requests would read text/xml as Latin-1 and garble every curly quote."""
+    import re
+
+    ctype = r.headers.get("content-type", "").lower()
+    head = (getattr(r, "content", b"") or b"")[:200]
+    if "charset" in ctype or not ("xml" in ctype or re.match(rb"\s*<(?:\?xml|rss)\b", head)):
+        return
+    m = re.match(rb'\s*<\?xml[^>]*encoding=["\']([A-Za-z0-9._-]+)', head)
+    r.encoding = m.group(1).decode() if m else "utf-8"
 
 
 def _looks_blocked(body: str) -> bool:

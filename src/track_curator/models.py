@@ -85,6 +85,7 @@ class Episode:
     soundcloud_url: str = ""
     soundcloud_title: str = ""
     description: str = ""
+    podcast_title: str = ""  # the show's podcast episode whose notes gave the tracklist
     tracklist_url_1001: str = ""
     tracklist_source: str = ""
     tracks: list[TrackEntry] = field(default_factory=list)

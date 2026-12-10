@@ -129,6 +129,7 @@ def render_html(result: RunResult, result_path: str = "") -> str:
         f": {len(e.tracks)} track{'' if len(e.tracks) == 1 else 's'} from "
         f"{'your setlist' if e.tracklist_source == 'setlist' else e.tracklist_source}"
         f"{' · ' + _a(e.soundcloud_url, 'SoundCloud') if e.soundcloud_url else ''}"
+        f"{' · podcast: ' + html.escape(e.podcast_title) if e.podcast_title else ''}"
         f"{' · ' + _a(e.tracklist_url_1001, '1001Tracklists') if e.tracklist_url_1001 else ''}"
         f"{' · <em>' + html.escape('; '.join(e.notes)) + '</em>' if e.notes else ''}</li>"
         for e in result.episodes

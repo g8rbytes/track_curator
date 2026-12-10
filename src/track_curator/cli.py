@@ -91,6 +91,8 @@ def cmd_run(a) -> int:
         use_1001=not a.no_1001,
         browser=a.browser,
         include_layers=not a.skip_layers,
+        use_feed=not a.no_feed,
+        feed_url=a.feed or "",
     )
     cur = Curator(opts, http=Http(offline=a.offline))
     if len(reqs) == 1 and not req.query and (req.url or a.setlist):
@@ -150,12 +152,13 @@ def cmd_tracklist(a) -> int:
     if a.sc_link:
         reqs = reqs or [Request(query="")]
         reqs[0].url = a.sc_link
-    cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, use_1001=not a.no_1001, browser=a.browser),
+    cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, use_1001=not a.no_1001, browser=a.browser,
+                          use_feed=not a.no_feed, feed_url=a.feed or ""),
                   http=Http(offline=a.offline), log=lambda s: print(s, file=sys.stderr))
     try:
         _print_tracklists(cur, reqs)
     finally:
-        cur.tl.close()  # the browser window, if a bot check opened one
+        cur.close()  # the browser window, if a site needed one
     return 0
 
 
@@ -166,6 +169,8 @@ def _print_tracklists(cur, reqs: list[Request]) -> None:
             print(f"\n## {ep.label}  [{ep.tracklist_source}]")
             if ep.soundcloud_url:
                 print(f"   {ep.soundcloud_title}  {ep.soundcloud_url}")
+            if ep.podcast_title:
+                print(f"   podcast: {ep.podcast_title}")
             if ep.tracklist_url_1001:
                 print(f"   1001Tracklists: {ep.tracklist_url_1001}")
             for note in ep.notes:
@@ -271,6 +276,14 @@ def cmd_gates(a) -> int:
     return 0
 
 
+def _feed_args(p) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--feed", metavar="URL",
+                   help="the show's podcast feed (RSS), whose episode notes may list the tracks; "
+                        "by default it is looked up in Apple's podcast directory by the show's name")
+    g.add_argument("--no-feed", action="store_true", help="don't read the show's podcast feed")
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="track-curator", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -297,6 +310,7 @@ def main(argv=None) -> int:
     r.add_argument("--no-download", action="store_true")
     r.add_argument("--no-beatport", action="store_true")
     r.add_argument("--no-1001", action="store_true")
+    _feed_args(r)
     r.add_argument("--skip-layers", action="store_true", help="ignore w/ layered tracks")
     r.add_argument("--offline", action="store_true", help="only use cached pages")
     r.add_argument("--no-open", action="store_true", help="don't open the report when done")
@@ -305,8 +319,9 @@ def main(argv=None) -> int:
     t = sub.add_parser("tracklist", help="print the tracklist(s) only")
     t.add_argument("requests", nargs="*")
     t.add_argument("--sc-link", metavar="URL", help="the set's or playlist's SoundCloud link, instead of searching")
-    t.add_argument("--browser", action="store_true")
-    t.add_argument("--no-1001", action="store_true", help="only read the SoundCloud descriptions")
+    t.add_argument("--browser", action="store_true", help="use a browser window when 1001Tracklists shows a bot check")
+    t.add_argument("--no-1001", action="store_true", help="don't look on 1001Tracklists")
+    _feed_args(t)
     t.add_argument("--offline", action="store_true", help="only use cached pages")
     t.set_defaults(fn=cmd_tracklist)
 

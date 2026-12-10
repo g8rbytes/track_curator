@@ -60,8 +60,22 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    `w/` lines are kept as layered tracks; `ID - ID`, `ID`, `??`, `TBA` count as IDs. Cue times
    (`00:03:04`, `[1:02:03]`, `(03:04)`, at the start or end of a line) are moved into the report's
    **Time** column and are never part of a title or a search.
-3. **Fall back to 1001Tracklists** when there is no tracklist or more than 50% of it is IDs. When
-   both exist, the list with fewer IDs is the base and the other adds anything it is missing.
+
+   **The show's podcast feed** comes next for an episode of a series or playlist whose upload has
+   no tracklist (or more than 50% IDs): many radio shows list each episode's tracks in their
+   podcast's episode notes. The feed is found in Apple's podcast directory by the show's name (a
+   podcast whose name carries every word of it), or given with `--feed URL`; `--no-feed` skips it.
+   The episode is the feed item whose title carries the show's name and the episode number, so
+   "Killerhertz presents: Viper Radio Episode 050" is Viper Radio #50, even when the playlist has no
+   upload for it. In the notes every `Artist - Title` line counts, numbered or not, except the
+   episode title and intro (lines with the show's name), headings ("'In The Mix': Mollie Collins"),
+   segment names ("MXTR - In The Mix") and sentences. The report says which podcast episode a
+   tracklist came from.
+3. **Fall back to 1001Tracklists** when there is still no tracklist or more than 50% of it is IDs.
+   When several lists exist, the one with fewer IDs is the base and the others add anything it is
+   missing; the report names every source used (`soundcloud + 1001tracklists`). When the podcast's
+   notes gave the list, a 1001Tracklists page that an earlier run already fetched still adds what
+   the notes leave out, but the site isn't asked again for it.
    The page is picked by name and episode number (dates in a page's name or address don't count
    as episode numbers). For an episode of a series or playlist whose title carries the show's name,
    the page must carry it too, so another show's "Episode 013" never wins. The site's own search is
@@ -77,7 +91,12 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    - Link to a gate (Hypeddit, ToneDen, Bandcamp name-your-price...) -> listed as **Free behind a
      gate**. `track-curator gates <run>/result.json` opens them in your browser to click through.
 5. **Beatport.** Everything else is searched on Beatport by artist + title (+ remixer), and only
-   the first 10 results are checked. A result is accepted only when it is the same recording:
+   the first 10 results are checked. Beatport sometimes turns scripts away with a 403 bot check;
+   with `--browser` the searches then go through the browser window instead (the first page is
+   loaded, the rest are fetched from that tab in about a second each), and they are cached like
+   any other page. After three failures in a row in the window, the run stops searching Beatport,
+   so a check that needs a person doesn't cost minutes per track. A result is accepted only when it
+   is the same recording:
    - the titles (without versions, features and tags) are at least 85% alike and their numbers agree;
    - at least one artist on the tracklist line is credited on it;
    - a remix/flip/bootleg/edit has its remixer on it, named in the mix name (preferred) or
@@ -115,14 +134,15 @@ The report ends with every free download in one list of links, for clicking thro
 | `--cart` | add the Beatport matches to a cart named after the request |
 | `--cart-name NAME` | use this cart name instead (also on `track-curator cart`) |
 | `--default-cart` | press each track's buy button instead, which adds to your default cart |
-| `--browser` | use a real browser window if 1001Tracklists shows a bot check (if it asks for a click, do it once) |
+| `--browser` | use a real browser window when 1001Tracklists or Beatport shows a bot check (if it asks for a click, do it once); one window serves both sites, and it is your Beatport cart profile, so don't run the cart step at the same time |
+| `--feed URL`, `--no-feed` | read tracklists from this podcast feed (RSS) instead of looking the show's feed up, or not at all |
 | `--sc-link URL` | use this SoundCloud upload instead of searching for the set, or a playlist of sets |
 | `--setlist FILE` | use your own tracklist, one track per line (`-` reads stdin) |
 | `--tracklist-url URL` | use this 1001Tracklists page instead of searching |
 | `-f sets.txt` | one request per line |
 | `--no-download`, `--no-beatport`, `--no-1001`, `--skip-layers` | skip a stage |
 | `--offline` | only use cached pages (everything fetched is cached for 7 days in `~/.track-curator/cache`) |
-| `track-curator tracklist "[...]"` | just print the tracklist (`--sc-link`, `--no-1001` and `--offline` work here too) |
+| `track-curator tracklist "[...]"` | just print the tracklist (`--sc-link`, `--browser`, `--feed`, `--no-feed`, `--no-1001` and `--offline` work here too) |
 
 ## Known limits
 
