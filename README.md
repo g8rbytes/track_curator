@@ -62,6 +62,11 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    **Time** column and are never part of a title or a search.
 3. **Fall back to 1001Tracklists** when there is no tracklist or more than 50% of it is IDs. When
    both exist, the list with fewer IDs is the base and the other adds anything it is missing.
+   The page is picked by name and episode number (dates in a page's name or address don't count
+   as episode numbers), from the site's own search, else a web search. 1001Tracklists often
+   answers a script with "Please wait, you will be forwarded": that counts as a bot check, and
+   with `--browser` the page opens in a real browser window instead, which usually gets through
+   by itself. Pages a browser fetched are cached like any other, so later runs don't need it.
 4. **Free downloads.** Each identified track is looked up on SoundCloud (same matching rules as
    Beatport below; long uploads such as the mix itself are skipped):
    - SoundCloud's own download button enabled -> downloaded.
@@ -107,7 +112,7 @@ The report ends with every free download in one list of links, for clicking thro
 | `--cart` | add the Beatport matches to a cart named after the request |
 | `--cart-name NAME` | use this cart name instead (also on `track-curator cart`) |
 | `--default-cart` | press each track's buy button instead, which adds to your default cart |
-| `--browser` | use a real browser window if 1001Tracklists shows a bot check (solve it once) |
+| `--browser` | use a real browser window if 1001Tracklists shows a bot check (if it asks for a click, do it once) |
 | `--sc-link URL` | use this SoundCloud upload instead of searching for the set, or a playlist of sets |
 | `--setlist FILE` | use your own tracklist, one track per line (`-` reads stdin) |
 | `--tracklist-url URL` | use this 1001Tracklists page instead of searching |

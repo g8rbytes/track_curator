@@ -26,18 +26,27 @@ class Tracklists1001:
         self.http = http
         self._browser_factory = browser_factory
         self._browser = None
+        self._browser_fails = 0  # pages in a row the browser couldn't get past the check on
 
     def _html(self, url: str, data: Optional[dict] = None, wait: Optional[str] = None) -> str:
+        method = "POST" if data else "GET"
         try:
-            return self.http.text(url, data=data, method="POST" if data else "GET")
+            return self.http.text(url, data=data, method=method)
         except Blocked:
-            if not self._browser_factory:
-                raise
+            if not self._browser_factory or self._browser_fails >= 2:
+                raise  # no browser, or it failed on the last two pages: don't wait minutes on each
             if self._browser is None:
                 self._browser = self._browser_factory()
-            if data:  # browser path: use the site's GET search page instead
-                url = f"{BASE}/search/result.php?" + urlencode(data)
-            return self._browser.html(url, wait_selector=wait)
+            try:
+                # browser path: the site's GET search page stands in for the search form
+                html = self._browser.html(f"{BASE}/search/result.php?" + urlencode(data) if data else url,
+                                          wait_selector=wait)
+            except Exception as e:
+                self._browser_fails += 1
+                raise Blocked(f"the browser window didn't get past 1001Tracklists' check either ({e})"[:300]) from e
+            self._browser_fails = 0
+            self.http.remember(url, html, data=data, method=method)  # later runs skip the browser
+            return html
 
     # -- search -----------------------------------------------------------------
     def search(self, query: str, episode: Optional[int] = None) -> Optional[str]:
@@ -54,9 +63,9 @@ class Tracklists1001:
             pass
         except Exception:
             pass
-        if not candidates:
-            candidates += self._web_search(query)
-        return pick_tracklist(candidates, query, episode)
+        # The site's own results first; a web search when none of them is this set.
+        return pick_tracklist(candidates, query, episode) or pick_tracklist(
+            candidates + self._web_search(query), query, episode)
 
     def _web_search(self, query: str) -> list[tuple[str, str]]:
         """Fallback: a web search restricted to 1001tracklists.com."""
@@ -84,6 +93,7 @@ class Tracklists1001:
     def close(self) -> None:
         if self._browser:
             self._browser.close()
+            self._browser = None
 
 
 def _tracklist_links(html: str, base: str) -> list[tuple[str, str]]:
@@ -98,15 +108,25 @@ def _tracklist_links(html: str, base: str) -> list[tuple[str, str]]:
     return out
 
 
+# Dates and years in a tracklist's name or address ("viper-radio-063-2026-11-13") are not
+# episode numbers.
+_DATE = re.compile(r"(?<!\d)(?:(?:19|20)\d\d[-./ ]\d{1,2}[-./ ]\d{1,2}|\d{1,2}[-./ ]\d{1,2}[-./ ](?:19|20)\d\d)(?!\d)")
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+
+
+def label_numbers(label: str) -> set[int]:
+    """The numbers in a tracklist's name or address that could be its episode number."""
+    return {int(n) for n in re.findall(r"\d+", _YEAR.sub(" ", _DATE.sub(" ", label)))}
+
+
 def pick_tracklist(cands: list[tuple[str, str]], query: str, episode: Optional[int]) -> Optional[str]:
     best, best_s = None, 0.0
     for url, text in cands:
-        slug = urlparse(url).path.rstrip("/").split("/")[-1].replace("-", " ")
+        slug = urlparse(url).path.rstrip("/").split("/")[-1].removesuffix(".html").replace("-", " ")
         label = f"{text} {slug}"
         s = similarity(query, label)
         if episode is not None:
-            nums = {int(n) for n in re.findall(r"\d+", label)}
-            s += 15 if episode in nums else -40
+            s += 15 if episode in label_numbers(label) else -40
         if s > best_s:
             best, best_s = url, s
     return best if best_s >= MATCH else None

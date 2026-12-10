@@ -152,6 +152,14 @@ def cmd_tracklist(a) -> int:
         reqs[0].url = a.sc_link
     cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, use_1001=not a.no_1001, browser=a.browser),
                   http=Http(offline=a.offline), log=lambda s: print(s, file=sys.stderr))
+    try:
+        _print_tracklists(cur, reqs)
+    finally:
+        cur.tl.close()  # the browser window, if a bot check opened one
+    return 0
+
+
+def _print_tracklists(cur, reqs: list[Request]) -> None:
     for req in reqs:
         for ep in cur.episodes(req):
             cur.fill_tracklist(ep, req)
@@ -165,7 +173,6 @@ def cmd_tracklist(a) -> int:
             for t in ep.tracks:
                 ts = f"[{t.timestamp}] " if t.timestamp else ""
                 print(f"{'  w/' if t.is_layer else f'{t.position:>3}.'} {ts}{t.display}{'  (ID)' if t.is_id else ''}")
-    return 0
 
 
 def _load(path: str) -> dict:

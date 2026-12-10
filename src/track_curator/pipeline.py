@@ -117,7 +117,7 @@ class Curator:
                 else:
                     ep.notes.append("no 1001Tracklists page found")
             except Blocked as e:
-                ep.notes.append(f"1001Tracklists blocked the request ({e}); rerun with --browser")
+                ep.notes.append(f"1001Tracklists blocked the request ({e})" + ("" if self.opts.browser else "; rerun with --browser"))
                 self.log(f"  ! {ep.notes[-1]}")
             except Exception as e:
                 ep.notes.append(f"1001Tracklists error: {e}")
@@ -202,6 +202,12 @@ class Curator:
 
     # -- everything ----------------------------------------------------------------
     def run(self, requests: list[Request], raw: Optional[list[str]] = None, cart_name: str = "") -> RunResult:
+        try:
+            return self._run(requests, raw, cart_name)
+        finally:
+            self.tl.close()  # the browser window, if a bot check opened one
+
+    def _run(self, requests: list[Request], raw: Optional[list[str]], cart_name: str) -> RunResult:
         result = RunResult(requests=list(raw or []), cart_name=cart_name)
         for req in requests:
             for ep in self.episodes(req):
@@ -222,5 +228,4 @@ class Curator:
             if not e.is_id:
                 seen[k] = ct
             progress.step(ct.status, e.display)
-        self.tl.close()
         return result

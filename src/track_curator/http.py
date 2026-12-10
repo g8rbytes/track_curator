@@ -75,6 +75,9 @@ class Http:
             except ValueError:  # half-written by an interrupted run
                 entry = {"t": 0}
                 key.unlink(missing_ok=True)
+            if "body" in entry and _is_wait_page(entry["body"]):
+                entry = {"t": 0}  # a bot check that older versions cached as the page
+                key.unlink(missing_ok=True)
             if "body" in entry and (self.offline or time.time() - entry["t"] < self.ttl):
                 return entry["body"]
         if self.offline:
@@ -95,12 +98,26 @@ class Http:
             if r.status_code in (403, 503) and _looks_blocked(r.text):
                 raise Blocked(f"{urlparse(url).netloc} served a bot check ({r.status_code})")
             r.raise_for_status()
+            if "html" in r.headers.get("content-type", "html").lower() and _is_wait_page(r.text):
+                # A "please wait, you will be forwarded" page answers 200 but holds no content:
+                # never cache it, so a browser (--browser) can fetch the real page.
+                raise Blocked(f"{urlparse(url).netloc} served a 'please wait' bot check instead of the page")
             if cache:
-                tmp = key.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"t": time.time(), "url": r.url, "body": r.text}))
-                tmp.replace(key)  # atomic, so Ctrl+C never leaves a broken entry
+                self._store(key, r.url, r.text)
             return r.text
         raise last_err or RuntimeError(url)
+
+    def remember(self, url: str, body: str, params: Optional[dict] = None, data: Optional[dict] = None,
+                 method: str = "GET") -> None:
+        """Cache a page fetched another way (a browser window) as the answer to this request,
+        so later runs read it without the browser."""
+        if body and not _is_wait_page(body):
+            self._store(self._key(method, url, params, data), url, body)
+
+    def _store(self, key: Path, url: str, body: str) -> None:
+        tmp = key.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"t": time.time(), "url": url, "body": body}))
+        tmp.replace(key)  # atomic, so Ctrl+C never leaves a broken entry
 
     def json(self, url: str, params: Optional[dict] = None, cache: bool = True, **kw) -> Any:
         return json.loads(self.text(url, params=params, cache=cache, **kw))
@@ -124,7 +141,19 @@ class Http:
 
 def _looks_blocked(body: str) -> bool:
     b = body[:5000].lower()
-    return any(k in b for k in ("captcha", "cf-chl", "are you a human", "challenge-platform", "access denied"))
+    return _is_wait_page(body) or any(
+        k in b for k in ("captcha", "cf-chl", "are you a human", "challenge-platform", "access denied"))
+
+
+# Bot checks that answer 200 OK with a page that forwards a real browser after running a script
+# (1001Tracklists: "Please wait, you will be forwarded to the requested page").
+_WAIT_PHRASES = ("you will be forwarded to the requested page", "checking your browser before accessing",
+                 "<title>just a moment...</title>", "enable javascript and cookies to continue")
+
+
+def _is_wait_page(body: str) -> bool:
+    b = (body or "").lower()
+    return any(k in b for k in _WAIT_PHRASES)
 
 
 def _filename_from(r: requests.Response, hint: str) -> str:
