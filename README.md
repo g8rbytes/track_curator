@@ -117,7 +117,11 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    `"[LUMBERJVCK's Deep Cuts, 18-18]"` gives the cart `lumberjvcks_deep_cuts_18_18`. On each
    track's page it then clicks the down arrow next to the buy button and ticks that cart, the
    way you would. The buy button itself is never pressed, your default cart stays as it is,
-   and tracks already in the cart are left alone.
+   and tracks already in the cart are left alone. Beatport shows a box ticked at once but saves
+   it a moment later, so the step waits for that save before the next track. After each cart it
+   compares Beatport's count with what it added, and when the count is short it looks at those
+   tracks again and ticks the ones that aren't in. The log says which other carts a track is in
+   (`also in Main Cart`), and names any other cart whose count changed while filling.
    `track-curator cart <run>/result.json` redoes just this step for a finished run (`--only
    123,456` for some tracks) and updates that run's report.
 

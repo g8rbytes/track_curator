@@ -88,7 +88,7 @@ def test_a_cart_that_cant_be_made_after_others_were_stops_the_rest(monkeypatch):
     monkeypatch.setattr(B, "ensure_cart", lambda page, name, log, debug_dir: (name, next(made)))
     monkeypatch.setattr(B, "_header_carts", lambda page: [])
     monkeypatch.setattr(B, "_poll", lambda page, fn, seconds: fn())
-    monkeypatch.setattr(B, "_add_here", lambda page, cart: "added")
+    monkeypatch.setattr(B, "_add_here", lambda page, cart, info=None: "added")
     a, b, c = [bp(1)], [bp(2)], [bp(3)]
     asked, logs = [], []
     B.fill_carts([("x_001", a), ("x_002", b), ("x_003", c)], Window(Page()), log=logs.append, ask=asked.append)

@@ -5,6 +5,7 @@ import glob
 import http.server
 import json
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -18,10 +19,22 @@ SITE = Path(__file__).parent / "beatport_site"
 CART = "lumberjvcks_deep_cuts_18_18"
 
 
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a, **k):
+        pass
+
+    def do_POST(self):  # the stand-in's cart saves: answer after ?ms=, with an error for ?fail=1
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        time.sleep(int(q.get("ms", ["0"])[0]) / 1000)
+        self.send_response(500 if q.get("fail") else 200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+
 @pytest.fixture(scope="module")
 def site():
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(SITE))
-    handler.log_message = lambda *a, **k: None
+    handler = functools.partial(Handler, directory=str(SITE))
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}"
@@ -199,3 +212,37 @@ def test_one_login_for_a_cart_per_episode(page, site):
     assert [m.cart for m in first + second] == ["viper_radio_001", "viper_radio_001", "viper_radio_002"]
     assert "Cart 2 of 2: viper_radio_002 (1 track)" in logs
     assert "All carts: 3 of 3 tracks are in their carts." in logs
+
+
+def test_a_slow_save_is_waited_for_before_the_next_track(page, site):
+    setup(page, site, slowSave=1500)  # the box shows ticked at once, the save lands 1.5 s later
+    ms = tracks(site, 1, 2, 3)
+    fill(page, ms, CART)
+    assert state(page, site)[CART] == ["1", "2", "3"] and all(m.in_cart for m in ms)
+
+
+def test_a_save_beatport_refuses_is_not_counted(page, site):
+    setup(page, site, (CART, []), slowSave=200, saveFails=True)
+    ms = tracks(site, 1, 2)
+    logs = fill(page, ms, CART)
+    assert state(page, site)[CART] == [] and not any(m.in_cart for m in ms)
+    assert all("Beatport didn't save it" in m.cart_error for m in ms)
+    assert any("HTTP 500" in x for x in logs)
+
+
+def test_tracks_missing_from_the_count_are_checked_and_added_again(page, site):
+    setup(page, site, (CART, []), slowSave=200, loseOnce=["2"])  # the first save of track 2 is lost
+    ms = tracks(site, 1, 2, 3)
+    logs = fill(page, ms, CART)
+    assert sorted(state(page, site)[CART]) == ["1", "2", "3"] and all(m.in_cart for m in ms)
+    assert any("Beatport shows 2 items in " + CART + ", not 3" in x for x in logs)
+    assert any("added again: A - T2" in x for x in logs)
+    assert any("Checked again: 2 were in the cart, 1 was added again." in x for x in logs)
+
+
+def test_other_carts_that_change_are_named(page, site):
+    setup(page, site, (CART, []), alsoMain=True)  # every tick lands in Main Cart too
+    logs = fill(page, tracks(site, 1, 2), CART)
+    assert any("Other carts changed while filling: Main Cart (0 to 2 items)" in x for x in logs)
+    logs = fill(page, tracks(site, 1), CART)
+    assert any("= already in " + CART + ": A - T1 (also in Main Cart)" in x for x in logs)

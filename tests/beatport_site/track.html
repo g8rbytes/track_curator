@@ -52,8 +52,14 @@ buy.onclick = () => {
 function toggle(key, ms, after) {
   setTimeout(() => {
     st = load();
+    if ((st.loseOnce || []).includes(id)) {  // the server drops this save without a word, once
+      st.loseOnce = st.loseOnce.filter(x => x !== id);
+      save(st);
+      return;
+    }
     const c = st.carts.find(c => c.key === key), i = c.items.indexOf(id);
     if (i >= 0) c.items.splice(i, 1); else c.items.push(id);
+    if (st.alsoMain && key !== 'cart' && i < 0 && !st.carts[0].items.includes(id)) st.carts[0].items.push(id);  // a wrong cart too
     save(st); setBuy();
     if (V !== 'B') renderHeader();
     if (after) after();
@@ -73,8 +79,16 @@ function openMenu() {
       menu.innerHTML = st.carts.map(c => `<div class="row" data-key="${c.key}"><svg data-testid="cart-${c.key}" role="img" width="16" height="16"></svg>`
         + `<span class="nm">${c.name}</span><input type="checkbox"${c.items.includes(id) ? ' checked' : ''}></div>`).join('');
       menu.querySelectorAll('input').forEach(inp => inp.onclick = e => {
+        const key = inp.closest('.row').dataset.key;
+        if (st.slowSave) {
+          // like beatport.com: the box shows the click at once, and the server saves it a moment
+          // later; leaving the page before it answers loses the change
+          fetch('api/carts/items?ms=' + st.slowSave + (st.saveFails ? '&fail=1' : ''), {method: 'POST'})
+            .then(r => r.ok ? toggle(key, 0, draw) : draw());
+          return;
+        }
         e.preventDefault();  // like a controlled checkbox: it shows the saved state once saved
-        toggle(inp.closest('.row').dataset.key, 400, draw);
+        toggle(key, 400, draw);
       });
     };
     draw();
