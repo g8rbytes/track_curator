@@ -9,6 +9,7 @@ ticked in each track's cart list (the down arrow next to its buy button).
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -217,6 +218,11 @@ BUY_TEXT = r"\bin cart\b|\badd to cart\b|^buy\b|[$€£]\s?\d|\d[.,]\d\d\s?[$€
 
 
 MAX_FAILS_IN_ROW = 5  # this many tracks failing one after another stops the cart step
+# beatport.com's cart lists never show which carts a track is in (and clicking one it is in
+# takes it out), so the cart step goes by the cart data the pages load. Only the stand-in in
+# tests/beatport_site, which has no such data, may be read from its checkboxes.
+TRUST_BOXES = False
+DATA_WAIT = 15  # seconds to wait for the first cart data after logging in
 
 
 class CartPageError(RuntimeError):
@@ -809,17 +815,205 @@ class _Saves:
                 pass
 
 
-def _add_here(page, cart: str, info: Optional[dict] = None) -> str:
+class DuplicateCart(RuntimeError):
+    """Two of your carts have the name of the cart to fill."""
+
+
+class _Halt(RuntimeError):
+    """A click did something to the wrong cart, or couldn't be undone: stop every cart."""
+
+
+def _shown(name: str) -> str:
+    return {"cart": "Main Cart", "hold-bin": "Hold Bin", "hold_bin": "Hold Bin"}.get(name, name)
+
+
+class _CartData:
+    """Your carts as Beatport's own pages load them. Every page asks GET /v4/my/carts/<id>/ for
+    each cart, which gives its name, track ids and item count; a click in a track's cart list
+    adds (POST /v4/my/carts/<id>/items/) or, when the page knows the track is in that cart,
+    takes it out (DELETE /v4/my/carts/<id>/items/<item>/). Only those cart calls are looked at,
+    and only ids, names and counts are kept: nothing else of what Beatport sends is read.
+    """
+
+    CART = re.compile(r"/v4/my/carts/(\d+)/$")
+    ITEMS = re.compile(r"/v4/my/carts/(\d+)/items/(?:\d+/)?$")
+
+    def __init__(self, page):
+        self.page = page
+        self.carts: dict[int, dict] = {}  # id -> {"name", "tracks": set of track ids, "count", "at"}
+        self.calls: list[tuple[str, int, int, Any]] = []  # (method, cart id, status, response) since mark()
+        self.pending: set = set()
+        self._queue: list = []
+        self._on = [("request", self._request), ("response", self._response), ("requestfailed", self._failed)]
+        for event, fn in self._on:
+            page.on(event, fn)
+
+    @property
+    def seen(self) -> bool:
+        self.drain()
+        return bool(self.carts)
+
+    def _path(self, url: str) -> str:
+        return urllib.parse.urlsplit(url).path
+
+    def _request(self, r) -> None:
+        if r.method in ("POST", "DELETE", "PUT", "PATCH") and self.ITEMS.search(self._path(r.url)):
+            self.pending.add(r)
+
+    def _response(self, resp) -> None:
+        r = resp.request
+        path = self._path(resp.url)
+        if r.method == "GET" and resp.status == 200 and self.CART.search(path):
+            self._queue.append((time.monotonic(), resp))
+        elif r in self.pending:
+            self.pending.discard(r)
+            self.calls.append((r.method, int(self.ITEMS.search(path).group(1)), resp.status, resp))
+
+    def _failed(self, r) -> None:
+        if r in self.pending:
+            self.pending.discard(r)
+            self.calls.append((r.method, int(self.ITEMS.search(self._path(r.url)).group(1)), 0, None))
+
+    def drain(self) -> None:
+        queue, self._queue = self._queue, []
+        for at, resp in queue:
+            try:
+                d = resp.json()
+                cid = int(d["id"])
+                tracks = {int(t) for t in d["track_ids"]}
+            except Exception:
+                continue
+            if cid in self.carts and self.carts[cid]["at"] > at:
+                continue
+            count = (d.get("summary") or {}).get("item_count")
+            self.carts[cid] = {"name": str(d.get("name") or ""), "tracks": tracks, "at": at,
+                               "count": count if isinstance(count, int) else len(tracks)}
+
+    def entry(self, name: str, since: float = 0.0, timeout: float = 0.0) -> tuple[Optional[int], Optional[dict]]:
+        """(id, data) of your cart called `name` as loaded at or after `since`, waiting up to
+        `timeout` seconds for the page to load it; (None, None) if it doesn't."""
+        end = time.monotonic() + timeout
+        while True:
+            self.drain()
+            hits = [(cid, e) for cid, e in self.carts.items() if e["name"] == name]
+            if len(hits) > 1:
+                raise DuplicateCart(f"Beatport has {len(hits)} carts called {name}: delete or rename the extra "
+                                    f"ones in Cart Preferences, then run the cart step again")
+            if hits and hits[0][1]["at"] >= since:
+                return hits[0]
+            if time.monotonic() >= end:
+                return None, None
+            self.page.wait_for_timeout(150)
+
+    def others(self, track_id: Optional[int], name: str) -> list[str]:
+        return sorted(_shown(e["name"]) for e in self.carts.values() if track_id in e["tracks"] and e["name"] != name)
+
+    def mark(self) -> None:
+        self.calls = []
+
+    def result(self, timeout: float = 12.0) -> list[tuple[str, int, int, Any]]:
+        """The cart calls since mark(), once they are answered (at most `timeout` seconds)."""
+        end = time.monotonic() + timeout
+        quiet = None
+        while time.monotonic() < end:
+            if self.calls and not self.pending:
+                quiet = quiet or time.monotonic()
+                if time.monotonic() - quiet >= 0.5:
+                    break
+            else:
+                quiet = None
+            self.page.wait_for_timeout(100)
+        return list(self.calls)
+
+    def close(self) -> None:
+        for event, fn in self._on:
+            try:
+                self.page.remove_listener(event, fn)
+            except Exception:
+                pass
+
+
+def _says(resp) -> str:
+    """The start of an error answer to a cart call (Beatport's own message, like "This item is
+    already in your cart")."""
+    try:
+        d = resp.json()
+        if isinstance(d, dict):
+            for k in ("detail", "message", "error", "non_field_errors"):
+                if d.get(k):
+                    v = d[k]
+                    return " ".join(str(x) for x in v)[:120] if isinstance(v, list) else str(v)[:120]
+        return ""
+    except Exception:
+        return ""
+
+
+def _add_by_data(page, cart: str, names: list[str], info: Optional[dict], data: _CartData,
+                 since: float, track_id: Optional[int]) -> str:
+    """Add the open track page's track to `cart`, going by the cart data the page loads: no
+    click when the cart has it already, and a click that takes it out puts it straight back."""
+    cid, entry = data.entry(cart, since, timeout=15)
+    if entry is None:
+        raise CartPageError(f"the page didn't load what is in {cart}")
+    if info is not None:
+        info["also"] = data.others(track_id, cart)
+    if track_id in entry["tracks"]:
+        return "already"
+
+    def click() -> list:
+        _open_cart_menu(page, names)
+        found = _find_box(page, cart, names)
+        data.mark()
+        if not _click_box(page, found["direct"]):
+            raise CartPageError("the cart's checkbox can't be clicked")
+        return data.result()
+
+    calls = click()
+    wrong = [c for c in calls if c[1] != cid]
+    if wrong:
+        where = ", ".join(sorted({_shown(data.carts.get(c[1], {}).get("name") or str(c[1])) for c in wrong}))
+        raise _Halt(f"the click changed {where} instead of {cart}: look at {where} on Beatport")
+    if any(m == "DELETE" and 200 <= st < 300 for m, _, st, _r in calls):
+        # The page knew the track was in the cart after all, and the click took it out: put it back.
+        entry["tracks"].discard(track_id)
+        calls = click()
+        if not any(m == "POST" and 200 <= st < 300 for m, _, st, _r in calls):
+            raise _Halt(f"a click took it out of {cart}, and putting it back failed: add it to {cart} by hand")
+        entry["tracks"].add(track_id)
+        if info is not None:
+            info["restored"] = True
+        return "already"
+    if any(m == "POST" and 200 <= st < 300 for m, _, st, _r in calls):
+        entry["tracks"].add(track_id)
+        return "added"
+    refused = [c for c in calls if c[2] >= 400 or c[2] == 0]
+    if refused:
+        m, _, st, resp = refused[0]
+        said = _says(resp) if resp is not None else ""
+        if m == "POST" and st == 400 and "already" in said.lower():
+            entry["tracks"].add(track_id)
+            return "already"
+        raise NotSaved(f"Beatport didn't save it ({m} {'HTTP ' + str(st) if st else 'got no answer'}"
+                       + (f": {said}" if said else "") + ")")
+    raise NotSaved("Beatport didn't save it (the click set off no cart call)")
+
+
+def _add_here(page, cart: str, info: Optional[dict] = None, data: Optional[_CartData] = None,
+              since: float = 0.0, track_id: Optional[int] = None) -> str:
     """Tick `cart` in the list under the buy button's down arrow on the open track page, and
     wait until Beatport has saved it.
 
     Returns "added", "already", or "unconfirmed" when Beatport gives no sign either way.
-    info, when given, gets "also": the other carts the list shows the track in.
+    info, when given, gets "also": the other carts the track is in.
     """
     _buy_button(page)
     header = _poll(page, lambda: _header_carts(page), 3) or []
     names = [c["name"] for c in header] or ["Main Cart", "Hold Bin"]
     names = names + [cart] if cart not in names else names
+    if data is not None and data.seen:
+        return _add_by_data(page, cart, names, info, data, since, track_id)
+    if not TRUST_BOXES:
+        raise CartPageError("Beatport's pages didn't load what is in your carts")
     before = _count(header, cart)
     _open_cart_menu(page, names)
     found = _find_box(page, cart, names)
@@ -928,24 +1122,55 @@ def fill_carts(
     prompt for all of them. A problem that would hit every cart (a lost login, a bot check,
     a cart list this version can't use) stops them all."""
     page = browser.page
-    _log_in(page, CARTS_URL, ask)
-    others = {c["name"]: c["count"] for c in _poll(page, lambda: _header_carts(page), 8) or []}
-    state = {"in_row": 0, "stuck": 0, "saved": False, "worked": False, "added_any": False}
+    data = _CartData(page)
     try:
-        for i, (name, matches) in enumerate(carts, 1):
-            if len(carts) > 1:
-                log(f"Cart {i} of {len(carts)}: {name} ({_n(len(matches), 'track')})")
-            if not _fill_one(page, name, matches, log, ask, debug_dir, state):
+        _log_in(page, CARTS_URL, ask)
+        others = {c["name"]: c["count"] for c in _poll(page, lambda: _header_carts(page), 8) or []}
+        if _poll(page, lambda: data.seen, DATA_WAIT):
+            _say_carts(data, [n for n, _ in carts], log)
+        elif TRUST_BOXES:
+            data.close()
+            data = None
+        else:
+            raise CartPageError("Beatport's pages didn't load what is in your carts, which this version needs to "
+                                "tell which tracks a cart has already; nothing was added")
+        state = {"in_row": 0, "stuck": 0, "saved": False, "worked": False, "added_any": False}
+        try:
+            for i, (name, matches) in enumerate(carts, 1):
                 if len(carts) > 1:
-                    log(f"  Not finished: {', '.join(n for n, _ in carts[i - 1:])}")
-                break
+                    log(f"Cart {i} of {len(carts)}: {name} ({_n(len(matches), 'track')})")
+                if not _fill_one(page, name, matches, log, ask, debug_dir, state, data):
+                    if len(carts) > 1:
+                        log(f"  Not finished: {', '.join(n for n, _ in carts[i - 1:])}")
+                    break
+        finally:
+            _other_carts(page, others, {n for n, _ in carts}, log)
     finally:
-        _other_carts(page, others, {n for n, _ in carts}, log)
+        if data is not None:
+            data.close()
     if len(carts) > 1:
         ms = [m for _, group in carts for m in group]
         failed = sum(bool(m.cart_error) and not m.in_cart for m in ms)
         log(f"All carts: {sum(m.in_cart for m in ms)} of {_n(len(ms), 'track')} are in their carts"
             + (f", {failed} couldn't be added (see above)." if failed else "."))
+
+
+def _say_carts(data: _CartData, names: list[str], log: Callable[[str], None]) -> None:
+    """Name the carts to fill that Beatport has twice, and your other carts named like them."""
+    data.drain()
+    count: dict[str, int] = {}
+    for e in data.carts.values():
+        count[e["name"]] = count.get(e["name"], 0) + 1
+    twice = [n for n in names if count.get(n, 0) > 1]
+    if twice:
+        log(f"! Beatport has more than one cart called {', '.join(twice)}: those are skipped. Delete or rename the "
+            f"extra ones in Cart Preferences, then run the cart step again.")
+    stem = os.path.commonprefix(names) if len(names) > 1 else ""
+    if len(stem) >= 6:
+        like = sorted((e["name"], e["count"]) for e in data.carts.values()
+                      if e["name"].startswith(stem) and e["name"] not in names)
+        if like:
+            log("Your other carts named like these: " + ", ".join(f"{n} ({_n(c, 'item')})" for n, c in like))
 
 
 def _other_carts(page, before: dict[str, int], filled: set[str], log: Callable[[str], None]) -> None:
@@ -976,8 +1201,14 @@ def _log_in(page, url: str, ask: Callable[[str], Any]) -> None:
 
 
 def _fill_one(page, cart_name: str, matches: list[BeatportMatch], log: Callable[[str], None],
-              ask: Callable[[str], Any], debug_dir: Optional[Path], state: dict) -> bool:
-    """Tick `cart_name` for each match. False: stop, the next carts would fail the same way."""
+              ask: Callable[[str], Any], debug_dir: Optional[Path], state: dict,
+              data: Optional[_CartData] = None) -> bool:
+    """Put each match in `cart_name`. False: stop, the next carts would fail the same way.
+
+    With the cart data Beatport's pages load (data), tracks the cart has already are left
+    alone without opening their pages, and the cart is checked against that data at the end:
+    a track missing from it is added again once.
+    """
     cart_name, ok = ensure_cart(page, cart_name, log, debug_dir)
     if not ok:
         if state["worked"]:
@@ -989,17 +1220,72 @@ def _fill_one(page, cart_name: str, matches: list[BeatportMatch], log: Callable[
             log(f"  ! still no cart called {cart_name}, so no tracks were added")
             return False
     state["worked"] = True
-    start = _count(_header_carts(page), cart_name)
-    added = already = 0
-    added_now: list[BeatportMatch] = []
-    go_on = True
+    if data is None:
+        return _fill_by_boxes(page, cart_name, matches, log, debug_dir, state)
+    try:
+        _, entry = data.entry(cart_name, timeout=10)
+    except DuplicateCart as e:
+        for m in matches:
+            m.in_cart, m.cart_error = False, _first_line(e)
+        log(f"  ! {e}")
+        return True  # the other carts are fine
+    start = entry["count"] if entry else None
+    todo = []
+    for m in matches:
+        m.in_cart, m.cart_error = False, None
+        if entry and m.track_id in entry["tracks"]:
+            m.in_cart, m.cart = True, cart_name
+            also = data.others(m.track_id, cart_name)
+            log(f"  = already in {cart_name}: {_what(m)}" + (f" (also in {', '.join(also)})" if also else ""))
+        else:
+            todo.append(m)
+    go_on, added, _ = _add_each(page, cart_name, todo, log, debug_dir, state, data)
+    entry = _reload_entry(page, data, cart_name)
+    lost = [m for m in added if entry and m.track_id not in entry["tracks"]]
+    refused = [m for m in todo if not m.in_cart and (m.cart_error or "").startswith("Beatport didn't save it")]
+    if go_on and lost:
+        log(f"  Beatport's {cart_name} is missing {_n(len(lost), 'track')} added just now: adding "
+            f"{'it' if len(lost) == 1 else 'them'} again")
+    if go_on and (lost or refused):
+        go_on, _, _ = _add_each(page, cart_name, lost + refused, log, debug_dir, state, data, again=True)
+        entry = _reload_entry(page, data, cart_name)
+    if entry is None:
+        log(f"  ? couldn't check {cart_name} against Beatport's cart data")
+        return go_on
+    for m in matches:
+        if m.in_cart and m.track_id not in entry["tracks"]:
+            m.in_cart, m.cart_error = False, f"Beatport doesn't have it in {cart_name} after adding"
+    have = sum(m.track_id in entry["tracks"] for m in matches)
+    log(f"  Beatport has {have} of this cart's {_n(len(matches), 'track')} in {cart_name} "
+        f"({_n(entry['count'], 'item')} in all" + (f", {start} before this run)." if start is not None else ")."))
+    return go_on
+
+
+def _reload_entry(page, data: _CartData, cart_name: str) -> Optional[dict]:
+    """The cart's data as Cart Preferences loads it now."""
+    since = time.monotonic()
+    page.goto(CARTS_URL, wait_until="domcontentloaded")
+    try:
+        return data.entry(cart_name, since, timeout=15)[1]
+    except DuplicateCart:
+        return None
+
+
+def _add_each(page, cart_name: str, matches: list[BeatportMatch], log: Callable[[str], None],
+              debug_dir: Optional[Path], state: dict, data: Optional[_CartData] = None,
+              again: bool = False) -> tuple[bool, list[BeatportMatch], int]:
+    """Open each track's page and put it in the cart. Returns (go on with the next carts,
+    the matches added just now, how many were in the cart already)."""
+    added: list[BeatportMatch] = []
+    already = 0
     for m in matches:
         m.in_cart, m.cart_error = False, None
         what = _what(m)
         info: dict = {}
         try:
+            since = time.monotonic()
             page.goto(m.url, wait_until="domcontentloaded")
-            got = _add_here(page, cart_name, info)
+            got = _add_here(page, cart_name, info, data, since, m.track_id)
         except Exception as e:
             m.cart_error = _first_line(e)
             log(f"  ! couldn't add {what}: {m.cart_error}")
@@ -1010,24 +1296,24 @@ def _fill_one(page, cart_name: str, matches: list[BeatportMatch], log: Callable[
                 state["saved"] = _save_controls(page, debug_dir / "beatport-track-page.json", cart_name)
                 if state["saved"]:
                     log(f"    (saved the track page's controls and a screenshot to {debug_dir}/beatport-track-page.*)")
+            if isinstance(e, _Halt):
+                log("  Stopped adding, so nothing else changes before you look.")
+                return False, added, already
             if isinstance(e, _StopCart):
                 log(f"  Stopped adding. Beatport cuts long names short in that list, so rename or delete the "
                     f"older carts whose names start like {cart_name} (Cart Preferences), then run the cart step again.")
-                go_on = False
-                break
+                return False, added, already
             state["stuck"] += isinstance(e, CartPageError)
             if state["stuck"] >= 2 and not state["added_any"]:
                 log("  Stopped adding: the cart list on track pages doesn't work the way this version expects. "
                     "The files saved above show how the page is built.")
-                go_on = False
-                break
+                return False, added, already
             state["in_row"] += 1
             if state["in_row"] >= MAX_FAILS_IN_ROW:
                 log(f"  Stopped adding: the last {state['in_row']} tracks all failed, so Beatport may be showing a "
                     f"check or have logged you out. Look at the browser window, then run the cart step again "
                     f"(track-curator cart <run>/result.json); tracks already in {cart_name} are left as they are.")
-                go_on = False
-                break
+                return False, added, already
             continue
         state["in_row"] = 0
         if got == "unconfirmed":
@@ -1037,17 +1323,29 @@ def _fill_one(page, cart_name: str, matches: list[BeatportMatch], log: Callable[
         m.in_cart, m.cart = True, cart_name
         state["added_any"] = True
         also = f" (also in {', '.join(info['also'])})" if info.get("also") else ""
+        if info.get("restored"):
+            log(f"  ! {what}: the page knew it was in {cart_name} already, and the click took it out; "
+                f"put back in{also}")
         if got == "already":
             already += 1
-            log(f"  = already in {cart_name}: {what}{also}")
+            if not info.get("restored"):
+                log(f"  = already in {cart_name}: {what}{also}")
         else:
-            added += 1
-            added_now.append(m)
-            log(f"  + {cart_name}: {what}{also}")
-    log(f"  {added + already} of {_n(len(matches), 'track')} {'is' if added + already == 1 else 'are'} in your cart {cart_name}"
+            added.append(m)
+            log(f"  + {cart_name}{', added again' if again else ''}: {what}{also}")
+    return True, added, already
+
+
+def _fill_by_boxes(page, cart_name: str, matches: list[BeatportMatch], log: Callable[[str], None],
+                   debug_dir: Optional[Path], state: dict) -> bool:
+    """The stand-in's way (TRUST_BOXES): its cart lists show what is in each cart."""
+    start = _count(_header_carts(page), cart_name)
+    go_on, added_now, already = _add_each(page, cart_name, matches, log, debug_dir, state)
+    n_in = len(added_now) + already
+    log(f"  {n_in} of {_n(len(matches), 'track')} {'is' if n_in == 1 else 'are'} in your cart {cart_name}"
         + (f" ({already} already {'was' if already == 1 else 'were'})." if already else "."))
     total = _cart_count(page, cart_name)
-    want = (start or 0) + added
+    want = (start or 0) + len(added_now)
     retry = [m for m in matches if not m.in_cart and (m.cart_error or "").startswith("Beatport didn't save it")]
     if go_on and total is not None and total < want:
         log(f"  Beatport shows {_n(total, 'item')} in {cart_name}, not {want}: checking the "

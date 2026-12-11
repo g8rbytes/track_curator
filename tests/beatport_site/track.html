@@ -108,6 +108,24 @@ function openMenu() {
       toggle(key, 400);
     });
     document.body.appendChild(menu);
+  } else if (V === 'R') {
+    // like beatport.com: the boxes never show what is in a cart; a click adds the track (POST), or
+    // takes it out (DELETE) when the page knows it is in that cart
+    menu.innerHTML = st.carts.map(c => `<div class="row" data-key="${c.key}"><svg data-testid="cart-${c.key}" role="img" width="16" height="16"></svg>`
+      + `<span class="nm">${c.name}</span><input type="checkbox"></div>`).join('');
+    menu.querySelectorAll('input').forEach(inp => inp.onclick = e => {
+      e.preventDefault();
+      const d = api[inp.closest('.row').querySelector('.nm').textContent];
+      if (!d) return;
+      st = load();
+      const tid = +id, knows = (st.pageKnows || []).includes(tid), there = d.track_ids.includes(tid) || knows;
+      if (knows) { st.pageKnows = st.pageKnows.filter(x => x !== tid); save(st); }
+      const call = there ? fetch(`/v4/my/carts/${d.id}/items/${tid + 1000000}/`, {method: 'DELETE'})
+                         : fetch(`/v4/my/carts/${d.id}/items/`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                                body: JSON.stringify({item_id: tid, item_type_id: 1})});
+      call.then(() => fetch('/v4/my/carts/' + d.id + '/')).then(r => r.json()).then(x => { api[x.name] = x; });
+    });
+    document.getElementById('ctl').appendChild(menu);
   } else if (V === 'C') {
     // role=menu with menuitemcheckbox rows; aria-checked updates in place after saving
     menu.setAttribute('role', 'menu');

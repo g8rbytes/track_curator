@@ -4,6 +4,7 @@ import functools
 import glob
 import http.server
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -19,17 +20,83 @@ SITE = Path(__file__).parent / "beatport_site"
 CART = "lumberjvcks_deep_cuts_18_18"
 
 
+# The stand-in's cart API (variant R), like beatport.com's /v4/my/carts/: cart id -> name and
+# track ids. hide: track ids GET leaves out until they are next added or taken out (stale data);
+# drop: track ids whose next POST answers 201 but isn't kept (a lost save).
+API: dict = {}
+
+
+def api(*carts: tuple, hide=(), drop=()) -> None:
+    API.clear()
+    API.update(carts={100 + i: {"name": n, "tracks": list(t)} for i, (n, t) in enumerate(carts)},
+               hide=set(hide), drop=set(drop), posts=0, deletes=0)
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a, **k):
         pass
 
-    def do_POST(self):  # the stand-in's cart saves: answer after ?ms=, with an error for ?fail=1
+    def _json(self, code: int, body=None) -> None:
+        data = json.dumps(body).encode() if body is not None else b""
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        m = re.fullmatch(r"/v4/my/carts/(\d+)(/?)", path)
+        if path == "/v4/my/carts/":
+            return self._json(200, {"results": [{"id": i, "name": c["name"]} for i, c in API["carts"].items()]})
+        if m and not m.group(2):
+            self.send_response(301)
+            self.send_header("Location", path + "/")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if m:
+            time.sleep(0.05)
+            c = API["carts"][int(m.group(1))]
+            shown = [t for t in c["tracks"] if t not in API["hide"]]
+            return self._json(200, {"id": int(m.group(1)), "name": c["name"], "default": False, "person_id": 1,
+                                    "release_ids": [], "track_ids": shown,
+                                    "summary": {"item_count": len(c["tracks"]), "price": {}}})
+        return super().do_GET()
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        m = re.fullmatch(r"/v4/my/carts/(\d+)/items/", path)
+        if m:
+            time.sleep(0.2)
+            tid = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))["item_id"]
+            c = API["carts"][int(m.group(1))]
+            API["posts"] += 1
+            API["hide"].discard(tid)
+            if tid in c["tracks"]:
+                return self._json(400, {"detail": "This item is already in your cart"})
+            if tid in API["drop"]:
+                API["drop"].discard(tid)
+            else:
+                c["tracks"].append(tid)
+            return self._json(201, {"id": tid + 1000000, "item_id": tid, "cart": int(m.group(1))})
+        # the slow cart saves of variant A: answer after ?ms=, with an error for ?fail=1
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         time.sleep(int(q.get("ms", ["0"])[0]) / 1000)
         self.send_response(500 if q.get("fail") else 200)
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
+
+    def do_DELETE(self):
+        m = re.fullmatch(r"/v4/my/carts/(\d+)/items/(\d+)/", urllib.parse.urlparse(self.path).path)
+        if not m:
+            return self._json(404)
+        c, tid = API["carts"][int(m.group(1))], int(m.group(2)) - 1000000
+        API["deletes"] += 1
+        API["hide"].discard(tid)
+        if tid in c["tracks"]:
+            c["tracks"].remove(tid)
+        self._json(204)
 
 
 @pytest.fixture(scope="module")
@@ -65,6 +132,9 @@ def page(site):
 def beatport_is_the_mock(site, monkeypatch):
     monkeypatch.setattr(B, "WEB", site)
     monkeypatch.setattr(B, "CARTS_URL", f"{site}/carts.html?/account/carts")
+    monkeypatch.setattr(B, "TRUST_BOXES", True)  # variant R tests turn this off, like beatport.com
+    monkeypatch.setattr(B, "DATA_WAIT", 2)
+    api()
 
 
 class Window:
@@ -246,3 +316,62 @@ def test_other_carts_that_change_are_named(page, site):
     assert any("Other carts changed while filling: Main Cart (0 to 2 items)" in x for x in logs)
     logs = fill(page, tracks(site, 1), CART)
     assert any("= already in " + CART + ": A - T1 (also in Main Cart)" in x for x in logs)
+
+
+# -- like beatport.com: cart data from the API, boxes that never show it (variant R) ----------
+
+
+@pytest.fixture
+def real_like(monkeypatch):
+    monkeypatch.setattr(B, "TRUST_BOXES", False)
+    monkeypatch.setattr(B, "DATA_WAIT", 15)
+
+
+def test_the_cart_data_decides_what_to_click(page, site, real_like):
+    setup(page, site, (CART, []), variant="R")
+    api((CART, [1]))
+    ms = tracks(site, 1, 2, 3)
+    logs = fill(page, ms, CART)
+    assert API["carts"][100]["tracks"] == [1, 2, 3] and API["posts"] == 2 and API["deletes"] == 0
+    assert all(m.in_cart and m.cart == CART for m in ms)
+    assert "  = already in " + CART + ": A - T1" in logs  # left alone, its page never opened
+    assert any("Beatport has 3 of this cart's 3 tracks in " + CART + " (3 items in all, 1 before this run)." in x
+               for x in logs)
+
+
+def test_a_click_that_takes_a_track_out_puts_it_back(page, site, real_like):
+    setup(page, site, (CART, []), variant="R", pageKnows=[2])  # the page knows 2 is in; the data we see doesn't
+    api((CART, [2]), hide=[2])
+    ms = tracks(site, 2)
+    logs = fill(page, ms, CART)
+    assert API["carts"][100]["tracks"] == [2] and API["deletes"] == 1 and API["posts"] == 1
+    assert ms[0].in_cart and any("the click took it out; put back in" in x for x in logs)
+
+
+def test_a_lost_save_is_found_in_the_cart_data_and_added_again(page, site, real_like):
+    setup(page, site, (CART, []), variant="R")
+    api((CART, []), drop=[3])
+    ms = tracks(site, 2, 3)
+    logs = fill(page, ms, CART)
+    assert sorted(API["carts"][100]["tracks"]) == [2, 3] and all(m.in_cart for m in ms)
+    assert any("is missing 1 track added just now: adding it again" in x for x in logs)
+    assert "  + " + CART + ", added again: A - T3" in logs
+
+
+def test_two_carts_with_the_same_name_are_skipped(page, site, real_like):
+    setup(page, site, (CART, []), ("other_cart", []), variant="R")
+    api((CART, []), (CART, []), ("other_cart", []))
+    a, b = tracks(site, 1), tracks(site, 2)
+    logs = []
+    B.fill_carts([(CART, a), ("other_cart", b)], Window(page), log=logs.append, ask=lambda _: None)
+    assert any("more than one cart called " + CART in x for x in logs)
+    assert not a[0].in_cart and "2 carts called" in a[0].cart_error and API["carts"][102]["tracks"] == [2]
+
+
+def test_no_cart_data_means_no_clicks(page, site, real_like, monkeypatch):
+    monkeypatch.setattr(B, "DATA_WAIT", 1)
+    setup(page, site, (CART, []))  # variant A: no cart data, and beatport.com's boxes can't be trusted
+    ms = tracks(site, 1)
+    with pytest.raises(B.CartPageError, match="didn't load what is in your carts"):
+        fill(page, ms, CART)
+    assert state(page, site)[CART] == [] and not ms[0].in_cart

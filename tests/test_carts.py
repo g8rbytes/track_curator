@@ -81,14 +81,24 @@ class Page:
     def goto(self, url, **kw):
         pass
 
+    def on(self, event, fn):
+        pass
+
+    def remove_listener(self, event, fn):
+        pass
+
+    def wait_for_timeout(self, ms):
+        pass
+
 
 def test_a_cart_that_cant_be_made_after_others_were_stops_the_rest(monkeypatch):
     made = iter([True, False])
+    monkeypatch.setattr(B, "TRUST_BOXES", True)
     monkeypatch.setattr(B, "logged_out", lambda page: False)
     monkeypatch.setattr(B, "ensure_cart", lambda page, name, log, debug_dir: (name, next(made)))
     monkeypatch.setattr(B, "_header_carts", lambda page: [])
     monkeypatch.setattr(B, "_poll", lambda page, fn, seconds: fn())
-    monkeypatch.setattr(B, "_add_here", lambda page, cart, info=None: "added")
+    monkeypatch.setattr(B, "_add_here", lambda page, cart, *a, **k: "added")
     a, b, c = [bp(1)], [bp(2)], [bp(3)]
     asked, logs = [], []
     B.fill_carts([("x_001", a), ("x_002", b), ("x_003", c)], Window(Page()), log=logs.append, ask=asked.append)

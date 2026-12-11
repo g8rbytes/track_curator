@@ -116,12 +116,18 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    (it checks the login before saving it), then the cart step again.
    `"[LUMBERJVCK's Deep Cuts, 18-18]"` gives the cart `lumberjvcks_deep_cuts_18_18`. On each
    track's page it then clicks the down arrow next to the buy button and ticks that cart, the
-   way you would. The buy button itself is never pressed, your default cart stays as it is,
-   and tracks already in the cart are left alone. Beatport shows a box ticked at once but saves
-   it a moment later, so the step waits for that save before the next track. After each cart it
-   compares Beatport's count with what it added, and when the count is short it looks at those
-   tracks again and ticks the ones that aren't in. The log says which other carts a track is in
-   (`also in Main Cart`), and names any other cart whose count changed while filling.
+   way you would. The buy button itself is never pressed and your default cart stays as it is.
+
+   That list never shows which carts a track is in already, and clicking a cart the track is in
+   takes it out. So the step goes by the cart data Beatport's own pages load (each cart's name
+   and track ids, from `/v4/my/carts/<id>/`; nothing else Beatport sends is read): tracks a cart
+   has already are left alone without opening their pages, a track counts as added only when
+   Beatport answers the click with a saved item, and if a click ever takes a track out, it is
+   put straight back. After each cart it checks the cart against that data and adds anything
+   missing once more, then logs `Beatport has 12 of this cart's 12 tracks`. The log also says
+   which other carts a track is in (`also in Main Cart`), names your other carts named like these
+   ones, skips a cart whose name two of your carts share, and names any other cart whose count
+   changed while filling. If the pages don't load that data, nothing is clicked.
    `track-curator cart <run>/result.json` redoes just this step for a finished run (`--only
    123,456` for some tracks) and updates that run's report.
 
