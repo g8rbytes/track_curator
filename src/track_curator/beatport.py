@@ -626,8 +626,15 @@ def ensure_cart(page, name: str, log: Callable[[str], None] = print,
         return name, False
 
 
+OWNED = "you own it already"
+
+
 class OwnedTrack(RuntimeError):
-    """The track page shows Download instead of a buy button: you bought it already."""
+    """You bought the track already: its page shows Download instead of a buy button, or
+    Beatport asks whether to buy it again when it is put in a cart."""
+
+
+_REBUY_JS = r"""() => /previously purchased|repurchase/i.test(document.body.innerText || '')"""
 
 
 _OWNED_JS = "() => {" + _JS_LIB + r"""
@@ -993,6 +1000,9 @@ def _add_by_data(page, cart: str, names: list[str], info: Optional[dict], data: 
         if m == "POST" and st == 400 and "already" in said.lower():
             entry["tracks"].add(track_id)
             return "already"
+        if m == "POST" and st == 400 and (re.search(r"purchased", said, re.I) or _poll(page, lambda: page.evaluate(_REBUY_JS), 2)):
+            # Beatport asks whether to buy it again; the question is left unanswered.
+            raise OwnedTrack(f"Beatport says you bought it before, so it isn't added: {OWNED}")
         raise NotSaved(f"Beatport didn't save it ({m} {'HTTP ' + str(st) if st else 'got no answer'}"
                        + (f": {said}" if said else "") + ")")
     raise NotSaved("Beatport didn't save it (the click set off no cart call)")
@@ -1150,8 +1160,10 @@ def fill_carts(
             data.close()
     if len(carts) > 1:
         ms = [m for _, group in carts for m in group]
-        failed = sum(bool(m.cart_error) and not m.in_cart for m in ms)
+        owned = sum(OWNED in (m.cart_error or "") for m in ms)
+        failed = sum(bool(m.cart_error) and not m.in_cart for m in ms) - owned
         log(f"All carts: {sum(m.in_cart for m in ms)} of {_n(len(ms), 'track')} are in their carts"
+            + (f", {owned} you own already" if owned else "")
             + (f", {failed} couldn't be added (see above)." if failed else "."))
 
 

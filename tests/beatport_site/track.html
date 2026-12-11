@@ -123,7 +123,17 @@ function openMenu() {
       const call = there ? fetch(`/v4/my/carts/${d.id}/items/${tid + 1000000}/`, {method: 'DELETE'})
                          : fetch(`/v4/my/carts/${d.id}/items/`, {method: 'POST', headers: {'Content-Type': 'application/json'},
                                                                 body: JSON.stringify({item_id: tid, item_type_id: 1})});
-      call.then(() => fetch('/v4/my/carts/' + d.id + '/')).then(r => r.json()).then(x => { api[x.name] = x; });
+      call.then(r => {
+        if (r.status === 400 && (st.owned || []).includes(tid)) {  // bought before: Beatport asks about buying again
+          const q = document.createElement('div');
+          q.setAttribute('role', 'dialog');
+          q.innerHTML = `You've previously purchased Track "T${tid}". Are you sure you'd like to repurchase it again? `
+            + '<button type="button">Cancel</button> <button type="button" id="rebuy">Yes</button>';
+          document.body.appendChild(q);
+          document.getElementById('rebuy').onclick = () => { st = load(); st.buyClicks++; save(st); };
+        }
+        return fetch('/v4/my/carts/' + d.id + '/');
+      }).then(r => r.json()).then(x => { api[x.name] = x; });
     });
     document.getElementById('ctl').appendChild(menu);
   } else if (V === 'C') {

@@ -26,10 +26,10 @@ CART = "lumberjvcks_deep_cuts_18_18"
 API: dict = {}
 
 
-def api(*carts: tuple, hide=(), drop=()) -> None:
+def api(*carts: tuple, hide=(), drop=(), owned=()) -> None:
     API.clear()
     API.update(carts={100 + i: {"name": n, "tracks": list(t)} for i, (n, t) in enumerate(carts)},
-               hide=set(hide), drop=set(drop), posts=0, deletes=0)
+               hide=set(hide), drop=set(drop), owned=set(owned), posts=0, deletes=0)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -74,6 +74,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             API["hide"].discard(tid)
             if tid in c["tracks"]:
                 return self._json(400, {"detail": "This item is already in your cart"})
+            if tid in API["owned"]:
+                return self._json(400, {})
             if tid in API["drop"]:
                 API["drop"].discard(tid)
             else:
@@ -375,3 +377,14 @@ def test_no_cart_data_means_no_clicks(page, site, real_like, monkeypatch):
     with pytest.raises(B.CartPageError, match="didn't load what is in your carts"):
         fill(page, ms, CART)
     assert state(page, site)[CART] == [] and not ms[0].in_cart
+
+
+def test_tracks_you_bought_before_are_skipped_without_stopping(page, site, real_like):
+    owned = [11, 12, 13, 14, 15, 16]  # more than MAX_FAILS_IN_ROW in a row
+    setup(page, site, (CART, []), variant="R", owned=owned)
+    api((CART, []), owned=owned)
+    ms = tracks(site, *owned, 2)
+    logs = fill(page, ms, CART)
+    assert API["carts"][100]["tracks"] == [2] and ms[-1].in_cart
+    assert all(B.OWNED in m.cart_error and not m.in_cart for m in ms[:-1])
+    assert not any("Stopped" in x for x in logs) and state(page, site)["buy clicks"] == 0  # never answered "Yes"
