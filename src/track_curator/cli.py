@@ -122,9 +122,11 @@ def cmd_run(a) -> int:
         from .pipeline import cart_groups, share_cart_state
 
         groups = cart_groups(result, cart_name, a.per_episode)
-        _cart(groups, out)
-        share_cart_state(result, groups)
-        paths = write_all(result, out)  # record what made it into the cart
+        try:
+            _cart(groups, out)
+        finally:  # record what made it into the carts, also when the step stopped early
+            share_cart_state(result, groups)
+            paths = write_all(result, out)
     counts: dict[str, int] = {}
     for t in result.tracks:
         counts[t.status] = counts.get(t.status, 0) + 1
@@ -245,11 +247,13 @@ def cmd_cart(a) -> int:
     else:
         cart_name = result.cart_name
     groups = cart_groups(result, cart_name, per_episode, keep)
-    _cart(groups, path.parent)
-    share_cart_state(result, groups)
-    if per_episode or cart_name:  # the carts this run's tracks are in now
-        result.per_episode, result.cart_name = per_episode, cart_name
-    paths = write_all(result, path.parent)  # record what made it into the cart
+    try:
+        _cart(groups, path.parent)
+    finally:  # record what made it into the carts, also when the step stopped early
+        share_cart_state(result, groups)
+        if per_episode or cart_name:  # the carts this run's tracks are in now
+            result.per_episode, result.cart_name = per_episode, cart_name
+        paths = write_all(result, path.parent)
     print(f"Report: {paths['html']}")
     return 0
 
@@ -397,6 +401,10 @@ def main(argv=None) -> int:
     g.set_defaults(fn=cmd_gates)
 
     a = p.parse_args(argv)
+    try:
+        sys.stdout.reconfigure(line_buffering=True)  # so a log file (nohup ... > log) shows each line at once
+    except Exception:
+        pass
     try:
         return a.fn(a)
     except KeyboardInterrupt:

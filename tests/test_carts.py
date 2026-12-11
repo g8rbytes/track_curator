@@ -152,3 +152,19 @@ def test_the_report_counts_each_beatport_track_once(tmp_path: Path):
             assert pg.inner_text("#tot") == "2 checked · about $2.98"
         finally:
             browser.close()
+
+
+def test_a_cart_step_that_stops_early_still_records_what_went_in(tmp_path: Path, monkeypatch):
+    import track_curator.cli as cli
+
+    paths = write_all(viper(), tmp_path)
+
+    def stops(groups, debug_dir=None):
+        groups[0][1][0].in_cart, groups[0][1][0].cart = True, groups[0][0]
+        raise B.NotLoggedIn(B.LOGGED_OUT)
+
+    monkeypatch.setattr(cli, "_cart", stops)
+    assert cli.main(["cart", str(paths["json"]), "--per-episode"]) == 1
+    data = json.loads(paths["json"].read_text())
+    assert [t["beatport"]["in_cart"] for t in data["tracks"] if t["beatport"]] == [True, False, True, False, False]
+    assert data["per_episode"] is True
