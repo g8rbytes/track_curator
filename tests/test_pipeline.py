@@ -145,10 +145,11 @@ def test_cart_command_records_what_went_in(tmp_path: Path, monkeypatch):
     paths = write_all(cur.run([parse_request("[LUMBERJVCK Deep Cuts, 7]")], cart_name="deep_cuts_7"), tmp_path)
     used = []
 
-    def fake_cart(matches, cart_name, debug_dir):
-        used.append(cart_name)
-        for m in matches:
-            m.in_cart = True
+    def fake_cart(groups, debug_dir):
+        used.extend(name for name, _ in groups)
+        for _, matches in groups:
+            for m in matches:
+                m.in_cart = True
 
     monkeypatch.setattr(cli, "_cart", fake_cart)
     assert cli.main(["cart", str(paths["json"])]) == 0

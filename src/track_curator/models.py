@@ -45,6 +45,7 @@ class BeatportMatch:
     score: float = 0.0
     in_cart: bool = False
     cart_error: Optional[str] = None
+    cart: str = ""  # the cart it went in
     reason: str = ""  # why this result was accepted, e.g. "title 100 · artists 2/2 · remixer in mix name"
     query: str = ""  # the Beatport search that found it
 

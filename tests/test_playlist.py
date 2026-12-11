@@ -204,6 +204,21 @@ def test_cli_playlist_runs_and_names(cli_run):
     assert code == 0 and data["cart_name"] == "viper_radio" and data["requests"] == []
 
 
+def test_cli_per_episode_carts(cli_run, monkeypatch):
+    import track_curator.cli as cli
+
+    got = []
+    monkeypatch.setattr(cli, "_cart", lambda groups, debug_dir=None: got.append(
+        [(name, [m.track_id for m in ms]) for name, ms in groups]))
+    code, data = cli_run("[Viper Radio, 1-3]", "--sc-link", PLAYLIST_URL, "--cart", "--per-episode")
+    assert code == 0 and data["per_episode"] is True and data["cart_name"] == ""
+    assert got == [[("viper_radio_001", [5])]]  # Gamma - Paid One, which #2 plays too
+    code, data = cli_run("[Viper Radio, 1-3]", "--sc-link", PLAYLIST_URL, "--per-episode", "--cart-name", "vr")
+    assert code == 0 and data["per_episode"] is True and data["cart_name"] == "vr" and len(got) == 1  # no --cart
+    with pytest.raises(SystemExit):
+        cli_run("[Viper Radio, 1-3]", "--sc-link", PLAYLIST_URL, "--per-episode", "--default-cart")
+
+
 def test_cli_playlist_checks(cli_run, tmp_path: Path, capsys):
     assert cli_run("[Viper Radio, 1-2]", "--sc-link", "https://soundcloud.com/a/one-mix")[0] == 2
     assert "needs a playlist link" in capsys.readouterr().err

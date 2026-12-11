@@ -1,18 +1,19 @@
 """The end-to-end run: request -> episodes -> tracklists -> free downloads -> Beatport."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from .beatport import Beatport
+from .beatport import CART_NAME_MAX, Beatport, cart_name_for, episode_cart_name
 from .episodes import find_playlist, find_series, find_set
 from .feeds import Podcasts
 from .freedl import beatport_link, find_free_download
 from .http import Blocked, Http
 from .inputs import Request
 from .matching import MAX_RESULTS, is_mix_upload, parse_spec, rank, search_queries, soundcloud_candidates
-from .models import CuratedTrack, Episode, TrackEntry
+from .models import BeatportMatch, CuratedTrack, Episode, TrackEntry
 from .progress import Progress
 from .soundcloud import SoundCloud, clean_url
 from .textmatch import normalize, similarity
@@ -40,6 +41,67 @@ class RunResult:
     tracks: list[CuratedTrack] = field(default_factory=list)
     requests: list[str] = field(default_factory=list)  # what was asked for, as typed
     cart_name: str = ""  # the Beatport cart this run's matches go in
+    per_episode: bool = False  # one cart per episode instead (named after the show and episode number)
+
+
+def episode_carts(result: RunResult, cart_name: str = "") -> dict[str, str]:
+    """Each episode's own cart name, by episode label: the show and episode number
+    ("viper_radio_007"), with `cart_name` in place of the show when given. Both parts of a
+    two-part episode share a cart; an episode without a number is named after itself. Names
+    stay short enough for Beatport's cart lists to show them whole, and never repeat."""
+    names: dict[str, str] = {}
+    by_key: dict[tuple, str] = {}
+    for ep in result.episodes:
+        if ep.number is not None:
+            key: tuple = (normalize(ep.show), ep.number)
+            show = ep.show or re.sub(r"\s*#\d+.*$", "", ep.label)
+        else:
+            key, show = (ep.label, None), ep.label
+        if key not in by_key:
+            name = episode_cart_name(cart_name or cart_name_for([show]), ep.number, ep.label)
+            by_key[key] = _unique(name, set(by_key.values()))
+        names[ep.label] = by_key[key]
+    return names
+
+
+def _unique(name: str, taken: set[str]) -> str:
+    out, k = name, 2
+    while out in taken:
+        tail = f"_{k}"
+        out = name[: CART_NAME_MAX - len(tail)].rstrip("_") + tail
+        k += 1
+    return out
+
+
+def cart_groups(result: RunResult, cart_name: str, per_episode: bool = False,
+                only: Optional[set[int]] = None) -> list[tuple[str, list[BeatportMatch]]]:
+    """The carts to fill and the Beatport tracks for each, in run order. Every Beatport track
+    goes in once, even when several tracklist lines (spelled differently) matched it: with
+    per_episode, in the cart of the first episode that plays it (see episode_carts)."""
+    names = episode_carts(result, cart_name) if per_episode else {}
+    carts: dict[str, list[BeatportMatch]] = {}
+    seen: set[int] = set()
+    for t in result.tracks:
+        m = t.beatport
+        if not m or m.track_id in seen or (only is not None and m.track_id not in only):
+            continue
+        seen.add(m.track_id)
+        name = cart_name
+        if per_episode:
+            name = names.get(t.episode) or episode_cart_name(cart_name or cart_name_for([t.episode]), None, t.episode)
+        carts.setdefault(name, []).append(m)
+    return list(carts.items())
+
+
+def share_cart_state(result: RunResult, groups: list[tuple[str, list[BeatportMatch]]]) -> None:
+    """After filling: a track that matched the same Beatport track as an earlier one is in
+    whatever cart that one went in."""
+    done = {m.track_id: m for _, ms in groups for m in ms}
+    for t in result.tracks:
+        m = t.beatport
+        d = done.get(m.track_id) if m else None
+        if d is not None and d is not m:
+            m.in_cart, m.cart, m.cart_error = d.in_cart, d.cart, d.cart_error
 
 
 def merge_tracklists(sc: list[TrackEntry], tl: list[TrackEntry]) -> list[TrackEntry]:

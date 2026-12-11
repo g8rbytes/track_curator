@@ -4,11 +4,13 @@
   track-curator run "[LUMBERJVCK's Deep Cuts, 18-18]" --cart        # cart: lumberjvcks_deep_cuts_18_18
   track-curator run --sc-link https://soundcloud.com/<artist>/<set> --cart   # named after the upload
   track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/<user>/sets/<playlist> --cart
+  track-curator run "[Viper Radio, 1-62]" --sc-link <playlist> --cart --per-episode   # viper_radio_001, ...
   track-curator run "[My Set]" --setlist setlist.txt --cart          # your own tracklist, one per line
   track-curator run -f sets.txt --cart
   track-curator tracklist "[Dirtyphonics @ Rampage Open Air 2026]"   # just print the tracklist
   track-curator tracklist --sc-link https://soundcloud.com/<user>/sets/<playlist> --no-1001  # the playlist's mixes
   track-curator cart ~/TrackCurator/<run>/result.json                  # fill the Beatport cart later
+  track-curator cart ~/TrackCurator/<run>/result.json --per-episode    # one cart per episode
   track-curator gates ~/TrackCurator/<run>/result.json                 # open free-download gates
   track-curator report ~/TrackCurator/<run>/result.json                # rebuild the report page
 """
@@ -105,13 +107,23 @@ def cmd_run(a) -> int:
         else:
             req.query = time.strftime("setlist %Y-%m-%d %H%M")
         raw = []
-    cart_name = "" if a.default_cart else (a.cart_name or cart_name_for(raw or [req.query]))
+    if a.default_cart:
+        cart_name = ""
+    elif a.per_episode:
+        cart_name = a.cart_name or ""  # what the episodes' carts start with, instead of the show's name
+    else:
+        cart_name = a.cart_name or cart_name_for(raw or [req.query])
     out = Path(a.out).expanduser() if a.out else _out_dir(Path(a.base).expanduser(), reqs)
     opts.out_dir = out
     result = cur.run(reqs, raw=raw, cart_name=cart_name)
+    result.per_episode = a.per_episode
     paths = write_all(result, out)
     if a.cart:
-        _cart([t.beatport for t in result.tracks if t.beatport], cart_name, out)
+        from .pipeline import cart_groups, share_cart_state
+
+        groups = cart_groups(result, cart_name, a.per_episode)
+        _cart(groups, out)
+        share_cart_state(result, groups)
         paths = write_all(result, out)  # record what made it into the cart
     counts: dict[str, int] = {}
     for t in result.tracks:
@@ -184,17 +196,26 @@ def _load(path: str) -> dict:
     return json.loads(Path(path).expanduser().read_text())
 
 
-def _cart(matches: list[BeatportMatch], cart_name: str = "", debug_dir: Path | None = None) -> None:
-    from .beatport import fill_cart
+def _cart(groups: list[tuple[str, list[BeatportMatch]]], debug_dir: Path | None = None) -> None:
+    """Fill each (cart name, matches) group; one group named "" is your default cart."""
+    from .beatport import fill_cart, fill_carts
     from .browser import Browser
 
-    if not matches:
+    n = sum(len(ms) for _, ms in groups)
+    if not n:
         print("No Beatport matches to add.")
         return
-    print(f"\nAdding {len(matches)} tracks to " + (f"the Beatport cart {cart_name}" if cart_name else "your default Beatport cart"))
+    if len(groups) > 1:
+        print(f"\nAdding {n} tracks to {len(groups)} Beatport carts, {groups[0][0]} to {groups[-1][0]}")
+    else:
+        name = groups[0][0]
+        print(f"\nAdding {n} tracks to " + (f"the Beatport cart {name}" if name else "your default Beatport cart"))
     b = Browser()
     try:
-        fill_cart(matches, b, cart_name=cart_name, debug_dir=debug_dir)
+        if len(groups) == 1 and not groups[0][0]:
+            fill_cart(groups[0][1], b, cart_name="", debug_dir=debug_dir)
+        else:
+            fill_carts(groups, b, debug_dir=debug_dir)
     finally:
         b.close()
 
@@ -202,24 +223,32 @@ def _cart(matches: list[BeatportMatch], cart_name: str = "", debug_dir: Path | N
 def cmd_cart(a) -> int:
     from .report import load_result, write_all
 
+    from .pipeline import cart_groups, share_cart_state
+
     path = Path(a.result).expanduser()
     data = _load(str(path))
     result = load_result(path)
-    matches = [t.beatport for t in result.tracks if t.beatport]
-    if a.only:
-        keep = {int(x) for x in a.only.split(",")}
-        matches = [m for m in matches if m.track_id in keep]
+    keep = {int(x) for x in a.only.split(",") if x.strip()} if a.only else None
+    per_episode = not a.default_cart and (result.per_episode if a.per_episode is None else a.per_episode)
     if a.default_cart:
         cart_name = ""
+    elif per_episode:
+        cart_name = a.cart_name or (result.cart_name if result.per_episode else "")
     elif a.cart_name:
         cart_name = a.cart_name
-    elif "cart_name" in data:
-        cart_name = data["cart_name"]
-    else:
+    elif "cart_name" not in data:
         cart_name = ""
         print("This run predates named carts, so tracks go to your default cart (use --cart-name NAME for a new one).")
-    _cart(matches, cart_name, path.parent)
-    result.cart_name = cart_name or result.cart_name
+    elif result.per_episode:  # --no-per-episode: one cart, named after the request
+        first = result.episodes[0] if result.episodes else None
+        cart_name = cart_name_for(result.requests or [(first.show or first.label) if first else ""])
+    else:
+        cart_name = result.cart_name
+    groups = cart_groups(result, cart_name, per_episode, keep)
+    _cart(groups, path.parent)
+    share_cart_state(result, groups)
+    if per_episode or cart_name:  # the carts this run's tracks are in now
+        result.per_episode, result.cart_name = per_episode, cart_name
     paths = write_all(result, path.parent)  # record what made it into the cart
     print(f"Report: {paths['html']}")
     return 0
@@ -311,8 +340,14 @@ def main(argv=None) -> int:
     r.add_argument("--out", help="exact output folder")
     r.add_argument("--cart", action="store_true",
                    help="add Beatport matches to a cart named after the request, in a browser window")
-    r.add_argument("--cart-name", help="name the Beatport cart yourself (default: the request, e.g. lumberjvcks_deep_cuts_18_18)")
-    r.add_argument("--default-cart", action="store_true", help="press each track's buy button instead, which adds to your default cart")
+    r.add_argument("--cart-name", help="name the Beatport cart yourself (default: the request, e.g. lumberjvcks_deep_cuts_18_18); "
+                                       "with --per-episode, what the carts' names start with instead of the show's name")
+    which = r.add_mutually_exclusive_group()
+    which.add_argument("--default-cart", action="store_true",
+                       help="press each track's buy button instead, which adds to your default cart")
+    which.add_argument("--per-episode", action="store_true",
+                       help="one cart per episode, named after the show and episode number (viper_radio_007); a "
+                            "track several episodes play goes only in the first one's cart")
     r.add_argument("--browser", action="store_true", help="use a browser window when a site shows a bot check")
     r.add_argument("--no-download", action="store_true")
     r.add_argument("--no-beatport", action="store_true")
@@ -335,8 +370,14 @@ def main(argv=None) -> int:
     c = sub.add_parser("cart", help="add a run's Beatport matches to its named cart")
     c.add_argument("result", help="path to a run's result.json")
     c.add_argument("--only", help="comma-separated Beatport track ids to add")
-    c.add_argument("--cart-name", help="cart to fill (default: the one the run was named for)")
-    c.add_argument("--default-cart", action="store_true", help="press each track's buy button instead, which adds to your default cart")
+    c.add_argument("--cart-name", help="cart to fill (default: the one the run was named for); with --per-episode, "
+                                       "what the carts' names start with instead of the show's name")
+    which = c.add_mutually_exclusive_group()
+    which.add_argument("--default-cart", action="store_true",
+                       help="press each track's buy button instead, which adds to your default cart")
+    which.add_argument("--per-episode", action=argparse.BooleanOptionalAction, default=None,
+                       help="one cart per episode, named after the show and episode number (viper_radio_007); a "
+                            "track several episodes play goes only in the first one's cart (default: as the run did)")
     c.set_defaults(fn=cmd_cart)
 
     lg = sub.add_parser("login", help="log in to Beatport once in the cart browser")

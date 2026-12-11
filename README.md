@@ -46,6 +46,7 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    ```
    track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/funkergreg/sets/viper-radio --cart
    track-curator run https://soundcloud.com/funkergreg/sets/viper-radio --cart    # every mix, cart viper_radio
+   track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/funkergreg/sets/viper-radio --cart --per-episode
    track-curator tracklist --sc-link https://soundcloud.com/funkergreg/sets/viper-radio --no-1001  # check first
    ```
 
@@ -120,6 +121,19 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    `track-curator cart <run>/result.json` redoes just this step for a finished run (`--only
    123,456` for some tracks) and updates that run's report.
 
+   **One cart per episode.** With `--per-episode` (on `run` or `cart`), each episode gets its own
+   cart, named after the show and episode number: `viper_radio_001` to `viper_radio_062`, or
+   `vr_001` with `--cart-name vr`. Both parts of a two-part episode share one; an episode without a
+   number is named after itself. Names stay within 20 characters, so Beatport's cart lists show
+   them whole. You log in once for all of them, and a problem that would hit every cart (a lost
+   login, a bot check) stops them all. The run remembers the choice, so a later `track-curator
+   cart <run>/result.json` fills the same carts (`--no-per-episode` for one cart after all).
+
+   Either way, every Beatport track goes in once: when two tracklist lines, spelled differently,
+   matched the same Beatport track, only the first is added, and with `--per-episode` it goes in
+   the cart of the first episode that plays it. The report shows which cart each track is in, and
+   its checked total counts each Beatport track once.
+
 **Already have the tracklist?** `--setlist FILE` takes your own list instead of steps 1 to 3: one
 track per line as `Artist - Title`, numbered or not, with or without cue times or a `Tracklist`
 header. Lines that don't read as a track are shown and skipped. `-` reads the list from stdin, so
@@ -139,6 +153,7 @@ The report ends with every free download in one list of links, for clicking thro
 | `--cart` | add the Beatport matches to a cart named after the request |
 | `--cart-name NAME` | use this cart name instead (also on `track-curator cart`) |
 | `--default-cart` | press each track's buy button instead, which adds to your default cart |
+| `--per-episode` | one cart per episode, `viper_radio_001` and on (also on `track-curator cart`) |
 | `--browser` | use a real browser window when 1001Tracklists or Beatport shows a bot check (if it asks for a click, do it once); one window serves both sites, and it is your Beatport cart profile, so don't run the cart step at the same time |
 | `--feed URL`, `--no-feed` | read tracklists from this podcast feed (RSS) instead of looking the show's feed up, or not at all |
 | `--sc-link URL` | use this SoundCloud upload instead of searching for the set, or a playlist of sets |

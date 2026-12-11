@@ -242,6 +242,18 @@ def cart_name_for(requests: list[str], limit: int = 100) -> str:
     return s[:limit].rstrip("_") or "track_curator"
 
 
+CART_NAME_MAX = 20  # Beatport's cart lists cut longer names short ("lumberjvcks_deep_cut...")
+
+
+def episode_cart_name(base: str, number: Optional[int], label: str = "") -> str:
+    """An episode's own cart: "viper_radio" + 7 -> "viper_radio_007", short enough for Beatport's
+    cart lists to show it whole, so no two episodes' carts look alike there."""
+    if number is None:
+        return cart_name_for([label or base], limit=CART_NAME_MAX)
+    tail = f"_{number:03d}"
+    return (base[: CART_NAME_MAX - len(tail)].rstrip("_") or "cart") + tail
+
+
 def _n(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -811,27 +823,67 @@ def fill_cart(
     """Put the matches in your Beatport cart called `cart_name` by ticking it in each track's
     cart list (the down arrow next to the buy button). With no cart name, press each buy
     button instead, which adds to your default cart."""
+    if cart_name:
+        fill_carts([(cart_name, matches)], browser, log, ask, debug_dir)
+        return
     page = browser.page
-    page.goto(CARTS_URL if cart_name else WEB, wait_until="domcontentloaded")
+    _log_in(page, WEB, ask)
+    _fill_default(page, matches, log)
+
+
+def fill_carts(
+    carts: list[tuple[str, list[BeatportMatch]]],
+    browser,
+    log: Callable[[str], None] = print,
+    ask: Callable[[str], Any] = input,
+    debug_dir: Optional[Path] = None,
+) -> None:
+    """Fill several named carts (one per episode, say), each like fill_cart, with one login
+    prompt for all of them. A problem that would hit every cart (a lost login, a bot check,
+    a cart list this version can't use) stops them all."""
+    page = browser.page
+    _log_in(page, CARTS_URL, ask)
+    state = {"in_row": 0, "stuck": 0, "saved": False, "worked": False, "added_any": False}
+    for i, (name, matches) in enumerate(carts, 1):
+        if len(carts) > 1:
+            log(f"Cart {i} of {len(carts)}: {name} ({_n(len(matches), 'track')})")
+        if not _fill_one(page, name, matches, log, ask, debug_dir, state):
+            if len(carts) > 1:
+                log(f"  Not finished: {', '.join(n for n, _ in carts[i - 1:])}")
+            break
+    if len(carts) > 1:
+        ms = [m for _, group in carts for m in group]
+        failed = sum(bool(m.cart_error) and not m.in_cart for m in ms)
+        log(f"All carts: {sum(m.in_cart for m in ms)} of {_n(len(ms), 'track')} are in their carts"
+            + (f", {failed} couldn't be added (see above)." if failed else "."))
+
+
+def _log_in(page, url: str, ask: Callable[[str], Any]) -> None:
+    page.goto(url, wait_until="domcontentloaded")
     ask("  Log in to Beatport in the browser window if you aren't already, then press Enter here... ")
     if logged_out(page):  # if you logged in just now, the page may still show the old state
-        page.goto(CARTS_URL if cart_name else WEB, wait_until="domcontentloaded")
+        page.goto(url, wait_until="domcontentloaded")
         if not _poll(page, lambda: not logged_out(page), 8):
             raise NotLoggedIn(LOGGED_OUT)
-    if not cart_name:
-        _fill_default(page, matches, log)
-        return
+
+
+def _fill_one(page, cart_name: str, matches: list[BeatportMatch], log: Callable[[str], None],
+              ask: Callable[[str], Any], debug_dir: Optional[Path], state: dict) -> bool:
+    """Tick `cart_name` for each match. False: stop, the next carts would fail the same way."""
     cart_name, ok = ensure_cart(page, cart_name, log, debug_dir)
     if not ok:
+        if state["worked"]:
+            return False  # other carts were made fine: something is wrong now, so don't ask
         ask(f"  Create a cart called {cart_name} in the browser window (Cart Preferences > New Cart), "
             f"then press Enter here... ")
         page.goto(CARTS_URL, wait_until="domcontentloaded")
         if not _poll(page, lambda: _has_cart(page, cart_name), 15):
             log(f"  ! still no cart called {cart_name}, so no tracks were added")
-            return
+            return False
+    state["worked"] = True
     start = _count(_header_carts(page), cart_name)
-    added = already = stuck = in_row = 0
-    saved = False
+    added = already = 0
+    go_on = True
     for m in matches:
         m.in_cart, m.cart_error = False, None
         what = f"{m.artists} - {m.name}" + (f" ({m.mix})" if m.mix else "")
@@ -842,34 +894,38 @@ def fill_cart(
             m.cart_error = _first_line(e)
             log(f"  ! couldn't add {what}: {m.cart_error}")
             if isinstance(e, OwnedTrack):  # the page loaded fine: nothing is wrong with the site
-                in_row = 0
+                state["in_row"] = 0
                 continue
-            if debug_dir and not saved:
-                saved = _save_controls(page, debug_dir / "beatport-track-page.json", cart_name)
-                if saved:
+            if debug_dir and not state["saved"]:
+                state["saved"] = _save_controls(page, debug_dir / "beatport-track-page.json", cart_name)
+                if state["saved"]:
                     log(f"    (saved the track page's controls and a screenshot to {debug_dir}/beatport-track-page.*)")
             if isinstance(e, _StopCart):
                 log(f"  Stopped adding. Beatport cuts long names short in that list, so rename or delete the "
                     f"older carts whose names start like {cart_name} (Cart Preferences), then run the cart step again.")
+                go_on = False
                 break
-            stuck += isinstance(e, CartPageError)
-            if stuck >= 2 and not (added or already):
+            state["stuck"] += isinstance(e, CartPageError)
+            if state["stuck"] >= 2 and not state["added_any"]:
                 log("  Stopped adding: the cart list on track pages doesn't work the way this version expects. "
                     "The files saved above show how the page is built.")
+                go_on = False
                 break
-            in_row += 1
-            if in_row >= MAX_FAILS_IN_ROW:
-                log(f"  Stopped adding: the last {in_row} tracks all failed, so Beatport may be showing a check or "
-                    f"have logged you out. Look at the browser window, then run the cart step again "
+            state["in_row"] += 1
+            if state["in_row"] >= MAX_FAILS_IN_ROW:
+                log(f"  Stopped adding: the last {state['in_row']} tracks all failed, so Beatport may be showing a "
+                    f"check or have logged you out. Look at the browser window, then run the cart step again "
                     f"(track-curator cart <run>/result.json); tracks already in {cart_name} are left as they are.")
+                go_on = False
                 break
             continue
-        in_row = 0
+        state["in_row"] = 0
         if got == "unconfirmed":
             m.cart_error = f"ticked {cart_name}, but Beatport didn't show it as added"
             log(f"  ? {what}: ticked {cart_name}, but Beatport didn't show it as added")
             continue
-        m.in_cart = True
+        m.in_cart, m.cart = True, cart_name
+        state["added_any"] = True
         if got == "already":
             already += 1
             log(f"  = already in {cart_name}: {what}")
@@ -883,3 +939,4 @@ def fill_cart(
     if total is not None:
         log(f"  Beatport shows {_n(total, 'item')} in {cart_name}"
             + (f" ({start} before this run)." if start is not None else "."))
+    return go_on

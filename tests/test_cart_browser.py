@@ -184,3 +184,18 @@ def test_logged_out_and_logged_in_pages_are_told_apart(page, site):
     setup(page, site)
     page.goto(f"{site}/carts.html")
     assert not B.logged_out(page)
+
+
+def test_one_login_for_a_cart_per_episode(page, site):
+    setup(page, site)
+    first, second = tracks(site, 1, 2), tracks(site, 3)
+    asked, logs = [], []
+    B.fill_carts([("viper_radio_001", first), ("viper_radio_002", second)], Window(page), log=logs.append,
+                 ask=asked.append)
+    st = state(page, site)
+    assert st["viper_radio_001"] == ["1", "2"] and st["viper_radio_002"] == ["3"]
+    assert st["Main Cart"] == [] and st["buy clicks"] == 0
+    assert len(asked) == 1  # one login prompt for every cart
+    assert [m.cart for m in first + second] == ["viper_radio_001", "viper_radio_001", "viper_radio_002"]
+    assert "Cart 2 of 2: viper_radio_002 (1 track)" in logs
+    assert "All carts: 3 of 3 tracks are in their carts." in logs
