@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 from .http import DEFAULT_HOME
 
@@ -50,8 +51,35 @@ class Browser:
                 self.page.wait_for_selector(wait_selector, timeout=human_timeout_s * 1000)
         return self.page.content()
 
+    def get(self, url: str, marker: str, ready: str, timeout_s: float = 60) -> str:
+        """The HTML at url as this browser gets it (its cookies, its connection), for sites that
+        turn scripts away. When the tab is already on that site, the page is fetched from it
+        without loading it (about a second); otherwise, or when that fetch is turned away, the
+        page is loaded, which also gets through a script check. `marker` is text the real page
+        holds and `ready` a CSS selector for it."""
+        p = urlparse(url)
+        if self.page.url.startswith(f"{p.scheme}://{p.netloc}/"):
+            try:
+                status, body = self.page.evaluate(_FETCH_JS, url)
+                if status == 200 and marker in body:
+                    return body
+            except Exception:
+                pass  # the tab was navigating: load the page instead
+        self.page.goto(url, wait_until="commit")
+        self.page.wait_for_selector(ready, state="attached", timeout=timeout_s * 1000)
+        return self.page.content()
+
     def close(self) -> None:
+        if self._pw is None:
+            return
         try:
             self.ctx.close()
         finally:
             self._pw.stop()
+            self._pw = None
+
+
+_FETCH_JS = """async (u) => {
+  const r = await fetch(u, {credentials: 'include', headers: {'Accept': 'text/html,*/*'}});
+  return [r.status, await r.text()];
+}"""

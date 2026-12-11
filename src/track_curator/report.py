@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .models import CuratedTrack
-from .pipeline import RunResult
+from .pipeline import RunResult, cart_groups
 
 STATUS_LABEL = {
     "downloaded": "Downloaded",
@@ -34,6 +34,7 @@ def write_all(result: RunResult, out_dir: Path) -> dict[str, Path]:
                 "version": __version__,
                 "requests": result.requests,
                 "cart_name": result.cart_name,
+                "per_episode": result.per_episode,
                 "episodes": [asdict(e) for e in result.episodes],
                 "tracks": [t.to_dict() for t in result.tracks],
             },
@@ -76,7 +77,7 @@ def _row(t: CuratedTrack) -> str:
               f'data-price="{html.escape(b.price)}" checked> '
               f'{_a(b.url, (b.price or "Beatport"))}</label>')
         if b.in_cart:
-            bp += " <span class='ok'>in cart</span>"
+            bp += f" <span class='ok'>in cart{' ' + html.escape(b.cart) if b.cart else ''}</span>"
         bp += f"<div class='m'>{html.escape(b.display)}</div>"
         if b.reason:
             bp += f"<div class='m why'>{html.escape(b.reason)}</div>"
@@ -124,15 +125,29 @@ def render_html(result: RunResult, result_path: str = "") -> str:
         counts[t.status] = counts.get(t.status, 0) + 1
     summary = " · ".join(f"{STATUS_LABEL.get(k, k)}: {v}" for k, v in counts.items())
     eps = "".join(
-        f"<li>{html.escape(e.label)}: {len(e.tracks)} track{'' if len(e.tracks) == 1 else 's'} from "
+        f"<li>{html.escape(e.label)}"
+        f"{' <span class=m>(' + html.escape(e.soundcloud_title) + ')</span>' if e.soundcloud_title and e.soundcloud_title != e.label else ''}"
+        f": {len(e.tracks)} track{'' if len(e.tracks) == 1 else 's'} from "
         f"{'your setlist' if e.tracklist_source == 'setlist' else e.tracklist_source}"
         f"{' · ' + _a(e.soundcloud_url, 'SoundCloud') if e.soundcloud_url else ''}"
+        f"{' · podcast: ' + html.escape(e.podcast_title) if e.podcast_title else ''}"
         f"{' · ' + _a(e.tracklist_url_1001, '1001Tracklists') if e.tracklist_url_1001 else ''}"
         f"{' · <em>' + html.escape('; '.join(e.notes)) + '</em>' if e.notes else ''}</li>"
         for e in result.episodes
     )
     rows = "".join(_row(t) for t in result.tracks)
-    cart = (f"<p>Beatport cart: <strong>{html.escape(result.cart_name)}</strong></p>" if result.cart_name else "")
+    cart = ""
+    if result.per_episode:
+        names = [n for n, _ in cart_groups(result, result.cart_name, per_episode=True)]
+        if len(names) > 1:
+            cart = (f"<p>Beatport carts: one per episode, {len(names)} carts from <strong>{html.escape(names[0])}"
+                    f"</strong> to <strong>{html.escape(names[-1])}</strong>. A track several episodes play is "
+                    f"only in the first one's cart.</p>")
+        elif names:
+            cart = f"<p>Beatport cart: <strong>{html.escape(names[0])}</strong></p>"
+    elif result.cart_name:
+        cart = f"<p>Beatport cart: <strong>{html.escape(result.cart_name)}</strong></p>"
+    where = "their episodes' Beatport carts" if result.per_episode else "your Beatport cart"
     n_free, free = _free_list(result.tracks)
     if n_free:
         cart += f"<p><a href='#free'>Free downloads ({n_free})</a>: all in one list at the bottom</p>"
@@ -156,24 +171,25 @@ th{{position:sticky;top:0;background:var(--bg)}}a{{color:var(--bp)}}.ok{{color:v
 <button onclick="copySel()">Copy checked links</button>
 <button onclick="setAll(true)">Check all</button><button onclick="setAll(false)">Uncheck all</button>
 <span id="tot"></span><span id="msg" class="ok"></span></div>
-<p class="hint">Uncheck what you don't want, then "Copy cart command" and paste it in Terminal to add the rest to your Beatport cart.</p>
+<p class="hint">Uncheck what you don't want, then "Copy cart command" and paste it in Terminal to add the rest to {where}.</p>
 <div class="wrap"><table><thead><tr><th>Set</th><th>#</th><th>Time</th><th>Artist</th><th>Title</th><th>Status</th><th>Links</th><th>Beatport match</th><th>Notes</th></tr></thead>
 <tbody>{rows}</tbody></table></div>
 {free}
 <script>
-const sel=()=>[...document.querySelectorAll('input.bp:checked')];
+const sel=()=>{{const s=new Set();return [...document.querySelectorAll('input.bp:checked')].filter(i=>!s.has(i.dataset.id)&&s.add(i.dataset.id))}};
 function tot(){{let s=0,c='';for(const i of sel()){{const m=(i.dataset.price||'').match(/([^\\d]*)([\\d.,]+)/);if(m){{c=c||m[1];s+=parseFloat(m[2].replace(',','.'))}}}}
 document.getElementById('tot').textContent=sel().length+' checked'+(s?' · about '+c+s.toFixed(2):'')}}
-const RESULT={json.dumps(result_path)};let next=0;
+const RESULT={json.dumps(result_path)},PER={'true' if result.per_episode else 'false'};let next=0;
 function flash(t){{const m=document.getElementById('msg');m.textContent=t;setTimeout(()=>m.textContent='',2500)}}
 function openNext(){{const s=sel();if(next>=s.length)next=0;const batch=s.slice(next,next+10);
 for(const i of batch)window.open(i.dataset.url,'_blank');next+=batch.length;
 document.getElementById('openb').textContent=next>=s.length?'Open next 10 checked (start over)':'Open next 10 checked ('+next+'/'+s.length+' opened)'}}
 function copySel(){{navigator.clipboard.writeText(sel().map(i=>i.dataset.url).join('\\n'));flash('Copied')}}
 function copyCart(){{const ids=sel().map(i=>i.dataset.id).join(',');if(!ids)return flash('Nothing checked');
-navigator.clipboard.writeText('track-curator cart "'+RESULT+'" --only '+ids);flash('Copied: paste in Terminal')}}
+navigator.clipboard.writeText('track-curator cart "'+RESULT+'"'+(PER?' --per-episode':'')+' --only '+ids);flash('Copied: paste in Terminal')}}
 function setAll(v){{for(const i of document.querySelectorAll('input.bp'))i.checked=v;next=0;tot()}}
-document.addEventListener('change',()=>{{next=0;tot()}});tot();
+document.addEventListener('change',e=>{{const i=e.target;if(i.matches&&i.matches('input.bp'))
+for(const o of document.querySelectorAll('input.bp[data-id="'+i.dataset.id+'"]'))o.checked=i.checked;next=0;tot()}});tot();
 </script></body></html>"""
 
 
@@ -194,4 +210,5 @@ def load_result(path: Path) -> RunResult:
         t["free_download"] = from_dict(FreeDownload, t["free_download"]) if t.get("free_download") else None
         t["beatport"] = from_dict(BeatportMatch, t["beatport"]) if t.get("beatport") else None
         tracks.append(from_dict(CuratedTrack, t))
-    return RunResult(episodes=eps, tracks=tracks, requests=data.get("requests") or [], cart_name=data.get("cart_name") or "")
+    return RunResult(episodes=eps, tracks=tracks, requests=data.get("requests") or [], cart_name=data.get("cart_name") or "",
+                     per_episode=bool(data.get("per_episode")))

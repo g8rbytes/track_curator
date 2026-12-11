@@ -45,6 +45,7 @@ class BeatportMatch:
     score: float = 0.0
     in_cart: bool = False
     cart_error: Optional[str] = None
+    cart: str = ""  # the cart it went in
     reason: str = ""  # why this result was accepted, e.g. "title 100 · artists 2/2 · remixer in mix name"
     query: str = ""  # the Beatport search that found it
 
@@ -81,9 +82,11 @@ class Episode:
 
     label: str  # what the user asked for, e.g. "LUMBERJVCK's Deep Cuts #7"
     number: Optional[int] = None
+    show: str = ""  # the series it is an episode of, e.g. "Viper Radio" ("" for a one-off set)
     soundcloud_url: str = ""
     soundcloud_title: str = ""
     description: str = ""
+    podcast_title: str = ""  # the show's podcast episode whose notes gave the tracklist
     tracklist_url_1001: str = ""
     tracklist_source: str = ""
     tracks: list[TrackEntry] = field(default_factory=list)

@@ -9,7 +9,15 @@ function fresh() {
 function load() { return JSON.parse(localStorage.getItem(KEY) || 'null') || fresh(); }
 function save(s) { localStorage.setItem(KEY, JSON.stringify(s)); }
 let st = load();
+// Variant R is like beatport.com itself: every page loads each cart's contents from the API
+// (GET /v4/my/carts/<id>, which redirects to .../<id>/), and the cart lists' boxes never show them.
+const api = {};  // cart name -> {id, name, track_ids, ...}
+function loadCarts() {
+  return fetch('/v4/my/carts/').then(r => r.json()).then(list => Promise.all(list.results.map(c =>
+    fetch('/v4/my/carts/' + c.id).then(r => r.json()).then(d => { api[d.name] = d; }))));
+}
 function header() {
+  if (st.variant === 'R') loadCarts();
   const h = document.createElement('header');
   h.innerHTML = '<input type="text" placeholder="Search Beatport" name="q" style="width:300px"> <span class="nav"></span>';
   document.body.prepend(h);

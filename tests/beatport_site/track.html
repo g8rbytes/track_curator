@@ -52,8 +52,14 @@ buy.onclick = () => {
 function toggle(key, ms, after) {
   setTimeout(() => {
     st = load();
+    if ((st.loseOnce || []).includes(id)) {  // the server drops this save without a word, once
+      st.loseOnce = st.loseOnce.filter(x => x !== id);
+      save(st);
+      return;
+    }
     const c = st.carts.find(c => c.key === key), i = c.items.indexOf(id);
     if (i >= 0) c.items.splice(i, 1); else c.items.push(id);
+    if (st.alsoMain && key !== 'cart' && i < 0 && !st.carts[0].items.includes(id)) st.carts[0].items.push(id);  // a wrong cart too
     save(st); setBuy();
     if (V !== 'B') renderHeader();
     if (after) after();
@@ -73,8 +79,16 @@ function openMenu() {
       menu.innerHTML = st.carts.map(c => `<div class="row" data-key="${c.key}"><svg data-testid="cart-${c.key}" role="img" width="16" height="16"></svg>`
         + `<span class="nm">${c.name}</span><input type="checkbox"${c.items.includes(id) ? ' checked' : ''}></div>`).join('');
       menu.querySelectorAll('input').forEach(inp => inp.onclick = e => {
+        const key = inp.closest('.row').dataset.key;
+        if (st.slowSave) {
+          // like beatport.com: the box shows the click at once, and the server saves it a moment
+          // later; leaving the page before it answers loses the change
+          fetch('api/carts/items?ms=' + st.slowSave + (st.saveFails ? '&fail=1' : ''), {method: 'POST'})
+            .then(r => r.ok ? toggle(key, 0, draw) : draw());
+          return;
+        }
         e.preventDefault();  // like a controlled checkbox: it shows the saved state once saved
-        toggle(inp.closest('.row').dataset.key, 400, draw);
+        toggle(key, 400, draw);
       });
     };
     draw();
@@ -94,6 +108,34 @@ function openMenu() {
       toggle(key, 400);
     });
     document.body.appendChild(menu);
+  } else if (V === 'R') {
+    // like beatport.com: the boxes never show what is in a cart; a click adds the track (POST), or
+    // takes it out (DELETE) when the page knows it is in that cart
+    menu.innerHTML = st.carts.map(c => `<div class="row" data-key="${c.key}"><svg data-testid="cart-${c.key}" role="img" width="16" height="16"></svg>`
+      + `<span class="nm">${c.name}</span><input type="checkbox"></div>`).join('');
+    menu.querySelectorAll('input').forEach(inp => inp.onclick = e => {
+      e.preventDefault();
+      const d = api[inp.closest('.row').querySelector('.nm').textContent];
+      if (!d) return;
+      st = load();
+      const tid = +id, knows = (st.pageKnows || []).includes(tid), there = d.track_ids.includes(tid) || knows;
+      if (knows) { st.pageKnows = st.pageKnows.filter(x => x !== tid); save(st); }
+      const call = there ? fetch(`/v4/my/carts/${d.id}/items/${tid + 1000000}/`, {method: 'DELETE'})
+                         : fetch(`/v4/my/carts/${d.id}/items/`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                                body: JSON.stringify({item_id: tid, item_type_id: 1})});
+      call.then(r => {
+        if (r.status === 400 && (st.owned || []).includes(tid)) {  // bought before: Beatport asks about buying again
+          const q = document.createElement('div');
+          q.setAttribute('role', 'dialog');
+          q.innerHTML = `You've previously purchased Track "T${tid}". Are you sure you'd like to repurchase it again? `
+            + '<button type="button">Cancel</button> <button type="button" id="rebuy">Yes</button>';
+          document.body.appendChild(q);
+          document.getElementById('rebuy').onclick = () => { st = load(); st.buyClicks++; save(st); };
+        }
+        return fetch('/v4/my/carts/' + d.id + '/');
+      }).then(r => r.json()).then(x => { api[x.name] = x; });
+    });
+    document.getElementById('ctl').appendChild(menu);
   } else if (V === 'C') {
     // role=menu with menuitemcheckbox rows; aria-checked updates in place after saving
     menu.setAttribute('role', 'menu');

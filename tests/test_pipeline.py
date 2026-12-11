@@ -45,11 +45,11 @@ class FakeTL:
     def __init__(self):
         self.calls = []
 
-    def search(self, q, n):
+    def search(self, q, n, show="", offline=False):
         self.calls.append(q)
         return "https://www.1001tracklists.com/tracklist/x/deep-cuts-007.html"
 
-    def tracklist(self, url):
+    def tracklist(self, url, offline=False):
         self.calls.append(url)
         return parse_tracklist("1. Alpha - Free Thing 00:00\n2. Beta - Gated 03:10\n3. Gamma - Paid One [06:20]\n4. ID - ID 09:00",
                                source="1001tracklists")
@@ -81,7 +81,7 @@ def test_end_to_end(tmp_path: Path):
     res = cur.run([parse_request("[LUMBERJVCK Deep Cuts, 7]")], raw=["[LUMBERJVCK Deep Cuts, 7]"],
                   cart_name="lumberjvck_deep_cuts_7")
     ep = res.episodes[0]
-    assert ep.tracklist_source == "both"  # SoundCloud list was 2/3 IDs, so 1001Tracklists was used too
+    assert ep.tracklist_source == "soundcloud + 1001tracklists"  # SoundCloud list was 2/3 IDs
     by = {t.entry.display: t.status for t in res.tracks}
     assert by["Alpha - Free Thing"] == "downloaded"
     assert by["Beta - Gated"] == "gate"
@@ -145,10 +145,11 @@ def test_cart_command_records_what_went_in(tmp_path: Path, monkeypatch):
     paths = write_all(cur.run([parse_request("[LUMBERJVCK Deep Cuts, 7]")], cart_name="deep_cuts_7"), tmp_path)
     used = []
 
-    def fake_cart(matches, cart_name, debug_dir):
-        used.append(cart_name)
-        for m in matches:
-            m.in_cart = True
+    def fake_cart(groups, debug_dir):
+        used.extend(name for name, _ in groups)
+        for _, matches in groups:
+            for m in matches:
+                m.in_cart = True
 
     monkeypatch.setattr(cli, "_cart", fake_cart)
     assert cli.main(["cart", str(paths["json"])]) == 0
@@ -172,7 +173,7 @@ def test_sc_link_skips_only_the_set_search(tmp_path: Path):
     assert cur.sc.resolved == ["https://soundcloud.com/lumberjvck/deep-cuts-007"]
     assert not [q for q in cur.sc.queries if "Deep Cuts" in q]  # no looking for the set itself
     assert ep.label == "LUMBERJVCK Deep Cuts #7" and ep.number == 7
-    assert ep.tracklist_source == "both"  # its description, then 1001Tracklists as usual
+    assert ep.tracklist_source == "soundcloud + 1001tracklists"  # its description, then 1001Tracklists
 
 
 def test_setlist_skips_finding_the_set_and_its_tracklist(tmp_path: Path):
