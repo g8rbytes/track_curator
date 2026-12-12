@@ -314,6 +314,15 @@ def parse_spec(artist: str, title: str) -> Spec:
     return Spec(artists=split_artists(main), featured=split_artists(feat), title=t)
 
 
+BOOTLEG_WORDS = {"bootleg", "boot"}
+
+
+def is_bootleg(artist: str, title: str) -> bool:
+    """Whether a tracklist line names a bootleg ("(PIRAPUS BOOTLEG)", "- DUPPY33 Boot"): those are
+    only ever free downloads, never sold on Beatport."""
+    return any(BOOTLEG_WORDS & set(_version_words(v.text)) for v in parse_spec(artist, title).title.versions)
+
+
 def _join(parts: Iterable[str]) -> str:
     return re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
 
@@ -402,6 +411,22 @@ _SC_TAG = re.compile(
 )
 
 
+def _versions_out(artist: str) -> tuple[str, str]:
+    """An artist part without the versions in its brackets, and those brackets: "Chase the sun -
+    Koven (Remastered Northern edit)" read as Title - Artist is an edit, not Koven's own track.
+    Other brackets ("WINK (US)") stay with the name."""
+    moved: list[str] = []
+
+    def take(m: re.Match) -> str:
+        if classify_version(m.group(2)):
+            moved.append(m.group(0).strip())
+            return " "
+        return m.group(0)
+
+    rest = re.sub(r"\s+", " ", _BRACKET.sub(take, artist)).strip()
+    return (rest or artist), " ".join(moved)
+
+
 def soundcloud_candidates(t: dict, rank: int = 0) -> list[Candidate]:
     """Every reading of a SoundCloud upload: 'Artist - Title', 'Title - Artist', or a bare
     title under the uploader's or publisher's name."""
@@ -414,7 +439,9 @@ def soundcloud_candidates(t: dict, rank: int = 0) -> list[Candidate]:
     readings: list[tuple[list[str], str]] = []
     parts = _split_dash(raw)
     if parts:
-        readings += [([parts[0]] + extra, parts[1]), ([parts[1]] + extra, parts[0])]
+        for artist, title in ((parts[0], parts[1]), (parts[1], parts[0])):
+            artist, versions = _versions_out(artist)  # "Koven (Remastered Northern edit)"
+            readings.append(([artist] + extra, f"{title} {versions}".strip()))
     readings.append((extra, raw))
     out = []
     for artists, text in readings:

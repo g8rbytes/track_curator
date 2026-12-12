@@ -12,7 +12,9 @@ from .feeds import Podcasts
 from .freedl import beatport_link, find_free_download
 from .http import Blocked, Http
 from .inputs import Request
-from .matching import MAX_RESULTS, is_mix_upload, parse_spec, rank, search_queries, soundcloud_candidates
+from .likes import read_likes
+from .matching import (MAX_RESULTS, is_bootleg, is_mix_upload, parse_spec, rank, search_queries,
+                       soundcloud_candidates)
 from .models import BeatportMatch, CuratedTrack, Episode, TrackEntry
 from .progress import Progress
 from .soundcloud import SoundCloud, clean_url
@@ -124,6 +126,11 @@ def entry_key(e: TrackEntry) -> str:
     return normalize(e.display)
 
 
+def _upload_name(t: dict) -> str:
+    """A SoundCloud upload as "uploader: title"."""
+    return f"{(t.get('user') or {}).get('username', '')}: {t.get('title', '')}"
+
+
 class Curator:
     def __init__(self, opts: Options, http: Optional[Http] = None, log: Callable[[str], None] = print):
         self.opts = opts
@@ -138,6 +145,9 @@ class Curator:
         self.tl = Tracklists1001(self.http, browser_factory=window)
         self.bp = Beatport(self.http, browser_factory=window)
         self.feeds = Podcasts(self.http, url=opts.feed_url, log=self.log) if opts.use_feed else None
+        # Tracks known by their own SoundCloud upload (your likes), by (episode label, position):
+        # the upload, and why it is in the run.
+        self._uploads: dict[tuple[str, int], tuple[dict, str]] = {}
 
     def browser_window(self):
         """The run's browser window, opened the first time a site needs it."""
@@ -161,6 +171,11 @@ class Curator:
 
     # -- step 1+2: episodes and their tracklists -----------------------------------
     def episodes(self, req: Request) -> list[Episode]:
+        if req.likes:  # your SoundCloud likes: the liked tracks are the tracklist
+            ep, uploads = read_likes(self.sc, req.likes, log=self.log)
+            for e, upload in zip(ep.tracks, uploads):
+                self._uploads[(ep.label, e.position)] = upload
+            return [ep]
         if req.url:
             found = self.sc.resolve(clean_url(req.url))  # without ?si=..., utm_ tags, #t=1:23
             if found.get("kind") == "playlist":
@@ -181,7 +196,14 @@ class Curator:
         self.log(f"Finding {req.query} on SoundCloud")
         return [find_set(self.sc, req)]
 
+    def upload_note(self, label: str, position: int) -> str:
+        """Why a track known by its upload (a like) is in the run, e.g. "genre: Drum & Bass"."""
+        known = self._uploads.get((label, position))
+        return known[1] if known else ""
+
     def fill_tracklist(self, ep: Episode, req: Request) -> None:
+        if req.likes:  # read with the episode
+            return
         if req.setlist:  # the user's own list: nothing to read or look up
             ep.tracks, ep.tracklist_source = list(req.setlist), "setlist"
             self.log(f"  {ep.label}: {len(ep.tracks)} track{'' if len(ep.tracks) == 1 else 's'} from your setlist")
@@ -249,13 +271,24 @@ class Curator:
         if entry.is_id:
             ct.status = "id"
             return ct
-        sc_track = self._find_on_soundcloud(entry, ct, exclude=episode.soundcloud_url)
+        liked, why = self._uploads.get((episode.label, entry.position)) or (None, "")
+        if liked is not None:  # a like: its own upload, unless a free copy of it is up elsewhere
+            ct.notes.append(why)
+            sc_track = liked
+            if not find_free_download(liked):
+                free = self._find_on_soundcloud(entry, ct, exclude=liked.get("permalink_url", ""), free_only=True)
+                if free:
+                    sc_track = free
+                    ct.notes.append(f"free from another upload: {_upload_name(free)}")
+        else:
+            sc_track = self._find_on_soundcloud(entry, ct, exclude=episode.soundcloud_url)
         bp_hint = None
         if sc_track:
-            ct.soundcloud_url = sc_track.get("permalink_url", "")
-            ct.soundcloud_title = f"{(sc_track.get('user') or {}).get('username', '')}: {sc_track.get('title', '')}"
+            shown = liked or sc_track  # a like links the upload you liked
+            ct.soundcloud_url = shown.get("permalink_url", "")
+            ct.soundcloud_title = _upload_name(shown)
             fd = find_free_download(sc_track)
-            bp_hint = beatport_link(sc_track)
+            bp_hint = beatport_link(sc_track) or (beatport_link(liked) if liked else None)
             if fd:
                 ct.free_download = fd
                 ct.status = "gate" if fd.kind == "gate" else "free"
@@ -263,7 +296,9 @@ class Curator:
                     self._download(ct, sc_track)
                 if ct.status in ("downloaded", "gate"):
                     return ct
-        if self.opts.beatport:
+        if self.opts.beatport and is_bootleg(entry.artist, entry.title):
+            ct.notes.append("a bootleg: only ever a free download, so not looked for on Beatport")
+        elif self.opts.beatport:
             try:
                 ct.beatport, why = self.bp.match(entry, bp_hint)
                 if why:
@@ -276,8 +311,10 @@ class Curator:
         ct.status = "free" if ct.free_download else "not_found"
         return ct
 
-    def _find_on_soundcloud(self, e: TrackEntry, ct: CuratedTrack, exclude: str = "") -> Optional[dict]:
-        """The SoundCloud upload of exactly this track, preferring one that is a free download."""
+    def _find_on_soundcloud(self, e: TrackEntry, ct: CuratedTrack, exclude: str = "",
+                            free_only: bool = False) -> Optional[dict]:
+        """The SoundCloud upload of exactly this track, preferring one that is a free download
+        (with free_only, only one that is)."""
         spec = parse_spec(e.artist, e.title)
         for q in search_queries(spec, "soundcloud"):
             try:
@@ -292,8 +329,10 @@ class Curator:
                 for c in soundcloud_candidates(t, i)
             ]
             accepted, _ = rank(spec, cands)
+            free = [cv for cv in accepted if find_free_download(cv[0].raw)]
+            if free_only and not free:
+                continue
             if accepted:
-                free = [cv for cv in accepted if find_free_download(cv[0].raw)]
                 c, v = (free or accepted)[0]
                 ct.soundcloud_score = round(v.score, 1)
                 return c.raw

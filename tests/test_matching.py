@@ -5,6 +5,8 @@ from track_curator.matching import (
     MAX_RESULTS,
     beatport_candidate,
     parse_spec,
+    is_bootleg,
+    judge,
     rank,
     search_queries,
     soundcloud_candidates,
@@ -177,3 +179,26 @@ def test_soundcloud_promo_tags_and_years():
                   "[DUBSTEP] Joey Tuckshop - Hold Me [FREE DOWNLOAD]"):
         assert pick_sc(*want, [sc(title, "Bass Channel")])[0] == title, title
     assert pick_sc(*want, [sc("Joey Tuckshop - Hold Me (Sped Up)", "Bass Channel")])[0] is None
+
+
+def test_bootlegs():
+    assert is_bootleg("SKRILLEX, ISOxo", "FUZE (PIRAPUS BOOTLEG)")
+    assert is_bootleg("Swedish House Mafia", "One (Your Name) Ft. Pharrell Williams (5X BOOTLEG)")
+    assert is_bootleg("Daniel Allan", "Gloss - DUPPY33 Boot")
+    assert is_bootleg("Dom Dolla & Go Freek", "Define (DØSHI's DnB Bootleg)")
+    assert not is_bootleg("Nero", "Me And You (SPACECHANGER Remix)")
+    assert not is_bootleg("FISHER x bbyclose", "blackberries (MOONBOY DnB flip)")
+    assert not is_bootleg("Koven", "Reboot")
+    assert not is_bootleg("Rezz", "Boots")
+
+
+def test_a_version_in_the_artist_part_is_still_a_version():
+    """"Chase the sun - Koven (Remastered Northern edit)" read as Title - Artist lost its version,
+    so another producer's edit passed for Koven's own track."""
+    spec = parse_spec("Koven", "Chase The Sun")
+    edit = sc("Chase the sun - Koven (Remastered Northern edit)", "Northern")
+    assert not any(judge(spec, c).ok for c in soundcloud_candidates(edit))
+    own = sc("Chase The Sun - Koven", "Koven")
+    assert any(judge(spec, c).ok for c in soundcloud_candidates(own))
+    wink = sc("WINK (US) - Higher Love", "WINK")  # a country isn't a version: the artist keeps it
+    assert any(judge(parse_spec("WINK", "Higher Love"), c).ok for c in soundcloud_candidates(wink))

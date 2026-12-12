@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from .models import TrackEntry
+
+if TYPE_CHECKING:
+    from .likes import Likes
 
 _RANGE_PART = re.compile(r"^\s*(\d+)\s*(?:-|–|—|\.\.|to)\s*(\d+)\s*$")
 _NUM_PART = re.compile(r"^\s*#?(\d+)\s*$")
@@ -25,6 +28,7 @@ class Request:
     url: Optional[str] = None  # explicit SoundCloud URL
     url_1001: Optional[str] = None  # explicit 1001Tracklists URL
     setlist: list[TrackEntry] = field(default_factory=list)  # the user's own tracklist (--setlist)
+    likes: Optional[Likes] = None  # your SoundCloud likes instead of a mix (--sc-likes)
 
     @property
     def is_series(self) -> bool:
