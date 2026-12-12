@@ -13,7 +13,8 @@ from .freedl import beatport_link, find_free_download
 from .http import Blocked, Http
 from .inputs import Request
 from .likes import read_likes
-from .matching import MAX_RESULTS, is_mix_upload, parse_spec, rank, search_queries, soundcloud_candidates
+from .matching import (MAX_RESULTS, is_bootleg, is_mix_upload, parse_spec, rank, search_queries,
+                       soundcloud_candidates)
 from .models import BeatportMatch, CuratedTrack, Episode, TrackEntry
 from .progress import Progress
 from .soundcloud import SoundCloud, clean_url
@@ -295,7 +296,9 @@ class Curator:
                     self._download(ct, sc_track)
                 if ct.status in ("downloaded", "gate"):
                     return ct
-        if self.opts.beatport:
+        if self.opts.beatport and is_bootleg(entry.artist, entry.title):
+            ct.notes.append("a bootleg: only ever a free download, so not looked for on Beatport")
+        elif self.opts.beatport:
             try:
                 ct.beatport, why = self.bp.match(entry, bp_hint)
                 if why:

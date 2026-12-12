@@ -294,6 +294,31 @@ def curator(tmp_path: Path) -> Curator:
     return cur
 
 
+class BootlegSC(LikesSC):
+    """Likes that are bootlegs: one a free download, one not."""
+
+    def __init__(self):
+        super().__init__()
+        self.free_boot = dnb("Daniel Allan - Gloss (DUPPY33 BOOTLEG)", downloadable=True)
+        self.paid_boot = dnb("SKRILLEX, ISOxo - FUZE (PIRAPUS BOOTLEG)", purchase_url="https://www.beatport.com/track/fuze/9")
+        self.pages = [[like("2026-11-02T12:00:00Z", self.free_boot), like("2026-11-01T12:00:00Z", self.paid_boot),
+                       like("2026-10-01T12:00:00Z", self.paid)], [like("2026-06-01T12:00:00Z", dnb("Theta - Too Early"))]]
+
+
+def test_bootlegs_are_free_downloads_only(tmp_path: Path):
+    cur = curator(tmp_path)
+    cur.sc = BootlegSC()
+    lk = likes()
+    res = cur.run([Request(query=lk.cart_name, likes=lk)], raw=[lk.request], cart_name=lk.cart_name)
+    by = {t.entry.display: t for t in res.tracks}
+    assert by["Daniel Allan - Gloss (DUPPY33 BOOTLEG)"].status == "downloaded"
+    fuze = by["SKRILLEX, ISOxo - FUZE (PIRAPUS BOOTLEG)"]
+    assert fuze.status == "not_found" and fuze.beatport is None
+    assert any("bootleg" in n and "Beatport" in n for n in fuze.notes)
+    assert [d for d, _ in cur.bp.asked] == ["Gamma - Paid One"]  # neither bootleg went to Beatport
+    assert any("FUZE" in q for q in cur.sc.queries)  # but a free copy of it was looked for
+
+
 def test_a_likes_run(tmp_path: Path):
     cur = curator(tmp_path)
     lk = likes()

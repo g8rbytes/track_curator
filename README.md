@@ -95,7 +95,8 @@ For hacking on the code instead: `python3 -m venv .venv && source .venv/bin/acti
    - Link to a gate (Hypeddit, ToneDen, Bandcamp name-your-price...) -> listed as **Free behind a
      gate**. `track-curator gates <run>/result.json` opens them in your browser to click through.
 5. **Beatport.** Everything else is searched on Beatport by artist + title (+ remixer), and only
-   the first 10 results are checked. Beatport sometimes turns scripts away with a 403 bot check;
+   the first 10 results are checked. Bootlegs (`(PIRAPUS BOOTLEG)`, `- DUPPY33 Boot`) are never
+   searched: they are only ever free downloads, so without one they stay **Not found**. Beatport sometimes turns scripts away with a 403 bot check;
    with `--browser` the searches then go through the browser window instead (the first page is
    loaded, the rest are fetched from that tab in about a second each), and they are cached like
    any other page. After three failures in a row in the window, the run stops searching Beatport,
