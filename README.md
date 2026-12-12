@@ -152,6 +152,39 @@ request, the run and its cart are named after the file. `--sc-link` can go with 
 links the upload and, without a request, the run is named after it, but the tracks still come from
 your list.
 
+**Your SoundCloud likes.** `--sc-likes DATE` reads the tracks you liked on SoundCloud from that day
+through today instead of a mix, and `--tags` keeps the ones of the genres you name. They then go
+through steps 4 to 6 like a tracklist: free downloads first, everything else to Beatport and its cart.
+
+```
+track-curator run --sc-likes 2026-07-01 --tags "DnB, Drum and Bass, Drum & Bass" --sc-user soundcloud.com/<you> --browser --cart
+track-curator tracklist --sc-likes 2026-07-01 --tags "DnB, Drum and Bass, Drum & Bass"   # check which likes count
+```
+
+- `--sc-user` is your profile link (or just the name in it). It is remembered in
+  `~/.track-curator/config.json`, so later runs need only the date and the tags.
+- The date can be `2026-07-01`, `7/1/2026`, `7/1` or `July 1`. A like counts on the day you made it
+  where you are (SoundCloud keeps the time in UTC), so the range is in your own time zone.
+- `--tags` takes a comma-separated list, with or without brackets (`"[DnB, Drum and Bass]"`), or the
+  flag several times. A like counts when one tag matches its genre or one of its tags. Case, accents,
+  hyphens and `#` don't matter; `&`, `and`, `n`, `'n'` and `+` are the same (`Drum'n'Bass`,
+  `drum-n-bass`, `Drum&Bass`); a tag's words can sit inside a longer genre (`Drum & Bass` catches
+  `Liquid Drum & Bass`, `DnB` catches `DnB/Jungle`); an abbreviation matches what it stands for, both
+  ways (`DnB` and `D&B` catch `Drum & Bass`); and a long name may be one letter off (`Drum and Base`).
+  Subgenres are their own names: add `Neurofunk` or `Jungle` to keep likes tagged only that way. The
+  run's notes list the other genres you liked in that time, with counts, to show what was left out.
+  Without `--tags`, every like counts.
+- Mixes you liked (uploads over 20 minutes) are left out and named in the notes; `--sc-link` with one
+  goes through its tracklist instead.
+- A like that is a free download on SoundCloud is downloaded or listed as free, like any free track. One
+  that isn't is also looked for as a free upload elsewhere on SoundCloud (same matching rules), and its
+  own buy link is tried on Beatport first. The report's **Time** column shows the day you liked it and
+  its notes say which genre or tag made it count.
+- The cart is named `sc-likes-<first tag>-<start>-<today>`: `sc-likes-DnB-2026-07-01-2026-12-11`
+  (dates as YYYY-MM-DD; in the tag, `&` becomes `and` and spaces `_`). `--cart-name` picks another.
+  Beatport's cart lists show it cut short (`sc-likes-DnB-2026-07...`), which is fine while it is the
+  only cart starting that way.
+
 Output goes to `~/TrackCurator/<date>-<name>/`: `report.html`, `tracks.csv`, `result.json`, `downloads/`.
 The report ends with every free download in one list of links, for clicking through gates quickly.
 `track-curator report <run>/result.json` rebuilds an older run's report with the current layout.
@@ -168,6 +201,7 @@ The report ends with every free download in one list of links, for clicking thro
 | `--feed URL`, `--no-feed` | read tracklists from this podcast feed (RSS) instead of looking the show's feed up, or not at all |
 | `--sc-link URL` | use this SoundCloud upload instead of searching for the set, or a playlist of sets |
 | `--setlist FILE` | use your own tracklist, one track per line (`-` reads stdin) |
+| `--sc-likes DATE`, `--tags LIST`, `--sc-user PROFILE` | your SoundCloud likes from DATE through today, of the genres in LIST, instead of a mix |
 | `--tracklist-url URL` | use this 1001Tracklists page instead of searching |
 | `-f sets.txt` | one request per line |
 | `--no-download`, `--no-beatport`, `--no-1001`, `--skip-layers` | skip a stage |

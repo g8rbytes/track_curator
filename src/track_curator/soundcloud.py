@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterator, Optional
 
-from .http import Http
+from .http import Http, status_of
 
 API = "https://api-v2.soundcloud.com"
 WEB = "https://soundcloud.com"
@@ -97,6 +97,32 @@ class SoundCloud:
                 tracks.append({"id": tid, "kind": "track", "unavailable": True})
         pl["tracks"] = tracks
         return pl
+
+    def user(self, url: str) -> dict:
+        """The profile at a soundcloud.com/<name> link."""
+        u = self.resolve(url)
+        if u.get("kind") != "user":
+            raise ValueError(f"{url} is a SoundCloud {u.get('kind') or 'page'}, not a profile")
+        return u
+
+    def like_pages(self, user_id: int, limit: int = 200) -> Iterator[list[dict]]:
+        """A profile's liked tracks, newest first, a page at a time; each like is
+        {"created_at": <when it was liked, UTC>, "track": {...}}. Never cached: a new like
+        changes every page."""
+        url: Optional[str] = f"{API}/users/{user_id}/track_likes"
+        params: Optional[dict] = {"limit": limit, "linked_partitioning": 1}
+        seen: set[str] = set()
+        while url and url not in seen:
+            seen.add(url)
+            try:
+                data = self._get(url, params, cache=False) or {}
+            except Exception as e:
+                if not (params and params["limit"] > 50 and status_of(e) == 400):
+                    raise
+                params = {**params, "limit": 50}  # in case SoundCloud wants smaller pages
+                data = self._get(url, params, cache=False) or {}
+            yield [x for x in data.get("collection", []) if isinstance(x, dict)]
+            url, params = data.get("next_href"), None
 
     def user_tracks(self, user_id: int, max_items: int = 2000) -> Iterator[dict]:
         url: Optional[str] = f"{API}/users/{user_id}/tracks"

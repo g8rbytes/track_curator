@@ -6,9 +6,12 @@
   track-curator run "[Viper Radio, 1-62]" --sc-link https://soundcloud.com/<user>/sets/<playlist> --cart
   track-curator run "[Viper Radio, 1-62]" --sc-link <playlist> --cart --per-episode   # viper_radio_001, ...
   track-curator run "[My Set]" --setlist setlist.txt --cart          # your own tracklist, one per line
+  track-curator run --sc-likes 2026-07-01 --tags "DnB, Drum and Bass" --sc-user soundcloud.com/<you> --cart
+                                       # your likes since then, by genre: cart sc-likes-DnB-2026-07-01-<today>
   track-curator run -f sets.txt --cart
   track-curator tracklist "[Dirtyphonics @ Rampage Open Air 2026]"   # just print the tracklist
   track-curator tracklist --sc-link https://soundcloud.com/<user>/sets/<playlist> --no-1001  # the playlist's mixes
+  track-curator tracklist --sc-likes 2026-07-01 --tags "DnB, Drum and Bass"   # the likes a run would take
   track-curator cart ~/TrackCurator/<run>/result.json                  # fill the Beatport cart later
   track-curator cart ~/TrackCurator/<run>/result.json --per-episode    # one cart per episode
   track-curator gates ~/TrackCurator/<run>/result.json                 # open free-download gates
@@ -21,17 +24,71 @@ import json
 import sys
 import time
 import webbrowser
+from datetime import date
 from pathlib import Path
 
-from . import __version__
+from . import __version__, config
 from .beatport import cart_name_for
 from .episodes import upload_title
-from .http import Http
+from .http import Http, status_of
 from .inputs import Request, parse_requests
+from .likes import Likes, parse_day, parse_tags, profile_url
 from .models import BeatportMatch, TrackEntry
 from .soundcloud import is_playlist_url
 from .textmatch import slugify
 from .tracklist_parser import parse_setlist
+
+
+def today() -> date:
+    """Today where you are: the end of --sc-likes's range."""
+    return date.today()
+
+
+class _Usage(ValueError):
+    """The command can't run as given (exit status 2)."""
+
+
+def _check_likes(a, reqs: list[Request]) -> str:
+    """Why --sc-likes (or --tags / --sc-user) can't go with the rest of the command line, or ""."""
+    if not getattr(a, "sc_likes", None):
+        if getattr(a, "tags", None) or getattr(a, "sc_user", None):
+            return "--tags and --sc-user go with --sc-likes DATE"
+        return ""
+    if reqs or any(getattr(a, k, None) for k in ("file", "sc_link", "setlist", "tracklist_url")):
+        return "--sc-likes is a run of its own: leave out requests, -f, --sc-link, --setlist and --tracklist-url"
+    if getattr(a, "per_episode", False):
+        return "--per-episode is for a series of mixes; --sc-likes fills one cart"
+    if getattr(a, "offline", False):
+        return "--sc-likes reads your likes from SoundCloud each time, so it can't run with --offline"
+    return ""
+
+
+def _likes(a, sc) -> Likes:
+    """What --sc-likes asks for, with the profile looked up on SoundCloud, and remembered when it
+    was given with --sc-user. Raises _Usage when the date or the profile won't do."""
+    end = today()
+    try:
+        since = parse_day(a.sc_likes, end)
+    except ValueError as e:
+        raise _Usage(f"--sc-likes: {e}") from None
+    who = a.sc_user or config.get("soundcloud_user")
+    if not who:
+        raise _Usage("Whose likes? Add --sc-user with your SoundCloud profile link (soundcloud.com/<you>); "
+                     "it is remembered for the next runs.")
+    try:
+        url = profile_url(who)
+        user = sc.user(url)
+    except Exception as e:
+        if isinstance(e, ValueError):
+            raise _Usage(f"--sc-user: {e}") from None
+        if status_of(e) == 404:
+            raise _Usage(f"--sc-user: SoundCloud has no profile at {who}") from None
+        raise
+    likes = Likes(user_url=user.get("permalink_url") or url, since=since, until=end, tags=parse_tags(a.tags),
+                  user_id=int(user["id"]), username=user.get("username") or "")
+    if a.sc_user:
+        config.put("soundcloud_user", likes.user_url)
+    return likes
 
 
 def _out_dir(base: Path, reqs) -> Path:
@@ -67,11 +124,11 @@ def cmd_run(a) -> int:
         lines += Path(a.file).read_text().splitlines()
     reqs = parse_requests(lines)
     raw = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
-    problem = _check_links(a, reqs)
+    problem = _check_likes(a, reqs) or _check_links(a, reqs)
     if problem:
         print(problem, file=sys.stderr)
         return 2
-    if a.sc_link or a.setlist:
+    if a.sc_link or a.setlist or a.sc_likes:
         reqs = reqs or [Request(query="")]
     if not reqs:
         print("Nothing to do: give a request like \"[Dirtyphonics @ Rampage Open Air 2026]\", a --sc-link or a --setlist",
@@ -97,7 +154,14 @@ def cmd_run(a) -> int:
         feed_url=a.feed or "",
     )
     cur = Curator(opts, http=Http(offline=a.offline))
-    if len(reqs) == 1 and not req.query and (req.url or a.setlist):
+    if a.sc_likes:  # the run and its cart are named after the likes
+        try:
+            req.likes = _likes(a, cur.sc)
+        except _Usage as e:
+            print(e, file=sys.stderr)
+            return 2
+        req.query, raw = req.likes.cart_name, [req.likes.request]
+    elif len(reqs) == 1 and not req.query and (req.url or a.setlist):
         # No name typed (no request, or just a link): name the run after the upload or
         # playlist, else after the setlist file.
         if req.url:
@@ -112,7 +176,7 @@ def cmd_run(a) -> int:
     elif a.per_episode:
         cart_name = a.cart_name or ""  # what the episodes' carts start with, instead of the show's name
     else:
-        cart_name = a.cart_name or cart_name_for(raw or [req.query])
+        cart_name = a.cart_name or (req.likes.cart_name if req.likes else cart_name_for(raw or [req.query]))
     out = Path(a.out).expanduser() if a.out else _out_dir(Path(a.base).expanduser(), reqs)
     opts.out_dir = out
     result = cur.run(reqs, raw=raw, cart_name=cart_name)
@@ -159,9 +223,9 @@ def cmd_tracklist(a) -> int:
     from .pipeline import Curator, Options
 
     reqs = parse_requests(a.requests)
-    problem = _check_links(a, reqs)
-    if problem or not (reqs or a.sc_link):
-        print(problem or 'Nothing to do: give a request like "[Show, 1-3]" or a --sc-link', file=sys.stderr)
+    problem = _check_likes(a, reqs) or _check_links(a, reqs)
+    if problem or not (reqs or a.sc_link or a.sc_likes):
+        print(problem or 'Nothing to do: give a request like "[Show, 1-3]", a --sc-link or --sc-likes', file=sys.stderr)
         return 2
     if a.sc_link:
         reqs = reqs or [Request(query="")]
@@ -169,6 +233,12 @@ def cmd_tracklist(a) -> int:
     cur = Curator(Options(out_dir=Path("."), download=False, beatport=False, use_1001=not a.no_1001, browser=a.browser,
                           use_feed=not a.no_feed, feed_url=a.feed or ""),
                   http=Http(offline=a.offline), log=lambda s: print(s, file=sys.stderr))
+    if a.sc_likes:
+        try:
+            reqs = [Request(query="", likes=_likes(a, cur.sc))]
+        except _Usage as e:
+            print(e, file=sys.stderr)
+            return 2
     try:
         _print_tracklists(cur, reqs)
     finally:
@@ -191,7 +261,9 @@ def _print_tracklists(cur, reqs: list[Request]) -> None:
                 print(f"   ({note})")
             for t in ep.tracks:
                 ts = f"[{t.timestamp}] " if t.timestamp else ""
-                print(f"{'  w/' if t.is_layer else f'{t.position:>3}.'} {ts}{t.display}{'  (ID)' if t.is_id else ''}")
+                why = cur.upload_note(ep.label, t.position)
+                print(f"{'  w/' if t.is_layer else f'{t.position:>3}.'} {ts}{t.display}{'  (ID)' if t.is_id else ''}"
+                      + (f"  ({why})" if why else ""))
 
 
 def _load(path: str) -> dict:
@@ -316,6 +388,18 @@ def cmd_gates(a) -> int:
     return 0
 
 
+def _likes_args(p) -> None:
+    p.add_argument("--sc-likes", metavar="DATE",
+                   help="your SoundCloud likes from DATE (2026-07-01) through today instead of a mix, kept "
+                        "by --tags; the cart is sc-likes-<first tag>-<DATE>-<today>")
+    p.add_argument("--tags", action="append", metavar="LIST",
+                   help='with --sc-likes, the genres to keep, comma-separated: "DnB, Drum and Bass, Drum & Bass", '
+                        "matched to each like's genre and tags (spelling, case and & / and / n don't matter); "
+                        "without it, every genre")
+    p.add_argument("--sc-user", metavar="PROFILE",
+                   help="with --sc-likes, whose likes: a SoundCloud profile link or name (remembered for next time)")
+
+
 def _feed_args(p) -> None:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--feed", metavar="URL",
@@ -357,6 +441,7 @@ def main(argv=None) -> int:
     r.add_argument("--no-beatport", action="store_true")
     r.add_argument("--no-1001", action="store_true")
     _feed_args(r)
+    _likes_args(r)
     r.add_argument("--skip-layers", action="store_true", help="ignore w/ layered tracks")
     r.add_argument("--offline", action="store_true", help="only use cached pages")
     r.add_argument("--no-open", action="store_true", help="don't open the report when done")
@@ -368,6 +453,7 @@ def main(argv=None) -> int:
     t.add_argument("--browser", action="store_true", help="use a browser window when 1001Tracklists shows a bot check")
     t.add_argument("--no-1001", action="store_true", help="don't look on 1001Tracklists")
     _feed_args(t)
+    _likes_args(t)
     t.add_argument("--offline", action="store_true", help="only use cached pages")
     t.set_defaults(fn=cmd_tracklist)
 
