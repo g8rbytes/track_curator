@@ -257,15 +257,26 @@ _PREVIEW = re.compile(
     r"forthcoming\b[^)\]]*|free\s*(?:download|dl|d/l)\b[^)\]]*)\s*[)\]]", re.I)
 _PREVIEW_TAIL = re.compile(r"\s+[-|]\s*(?:clip|preview|snippet|teaser)\s*$", re.I)
 _SQUARE = re.compile(r"\s*\[([^\[\]]*)\]")
+_ROUND = re.compile(r"\s*\(([^()]*)\)")
+# Words that name a release, not a recording: (Annual 2027 Sampler 2), (Future Fire Vol.10), (X EP)
+_RELEASE = re.compile(r"\b(?:sampler|vol|volume|ep|lp|album|compilation)\b", re.I)
 _QUOTED = re.compile(r"^(.+?)\s+[\"“'‘]([^\"“”'‘’]{2,})[\"”'’](.*)$")  # Sub Focus 'Siren'
 _UPLOADER_TAIL = re.compile(r"\s*\b(?:official|music)\s*$", re.I)
+_ARTIST_FEAT = re.compile(r"\s*[(\[]\s*(?:feat\b\.?|ft\b\.?|featuring\b|with\b|w/)\s*([^)\]]+)[)\]]\s*", re.I)
 
 
 def _clean(title: str) -> str:
     s = _PREVIEW.sub("", title)
     s = _SQUARE.sub(lambda m: m.group(0) if classify_version(m.group(1)) else "", s)  # [VIP] stays, [Label] goes
+    # A release's name goes (its numbers would make the track's title look different); a version stays
+    s = _ROUND.sub(lambda m: "" if _RELEASE.search(m.group(1)) and not classify_version(m.group(1)) else m.group(0), s)
     s = _PREVIEW_TAIL.sub("", s)
-    return re.sub(r"\s+", " ", s).strip(" -|")
+    s = re.sub(r"\s+", " ", s).strip(" -|")
+    parts = re.split(r"\s+-\s+", s)
+    if len(parts) > 1 and classify_version(parts[-1]):
+        # "One Ft. Pharrell Williams - 5X Bootleg": the version in brackets, where a "Ft." can't take it
+        s = f"{' - '.join(parts[:-1])} ({parts[-1]})"
+    return s
 
 
 def like_entry(track: dict, position: int, liked: date) -> TrackEntry:
@@ -276,7 +287,10 @@ def like_entry(track: dict, position: int, liked: date) -> TrackEntry:
     raw = track.get("title") or ""
     s = norm_dashes(raw).strip()
     while _LEAD.match(s):
-        s = _LEAD.sub("", s, count=1)
+        rest = _LEAD.sub("", s, count=1)
+        if rest.startswith("- "):  # "[IVY] - Vertigo": the brackets are the artist's name
+            break
+        s = rest
     parts = _split_dash(s)
     quoted = None if parts else _QUOTED.match(s)
     if parts:
@@ -287,7 +301,12 @@ def like_entry(track: dict, position: int, liked: date) -> TrackEntry:
         meta = ((track.get("publisher_metadata") or {}).get("artist") or "").strip()
         uploader = ((track.get("user") or {}).get("username") or "").strip()
         artist, title = meta or _UPLOADER_TAIL.sub("", uploader).strip() or uploader, s
-    return TrackEntry(position=position, artist=artist.strip(), title=_clean(title) or title.strip(), raw=raw,
+    title = _clean(title) or title.strip()
+    feat = _ARTIST_FEAT.search(artist)
+    if feat and artist[:feat.start()].strip():  # "Odd Mob (feat. Lizzy Land)": the featured artist goes with the title
+        artist = f"{artist[:feat.start()]} {artist[feat.end():]}"
+        title = f"{title} (feat. {feat.group(1).strip()})"
+    return TrackEntry(position=position, artist=re.sub(r"\s+", " ", artist).strip(), title=title, raw=raw,
                       source="soundcloud likes", timestamp=liked.isoformat())
 
 

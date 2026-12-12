@@ -176,6 +176,9 @@ track-curator tracklist --sc-likes 2026-07-01 --tags "DnB, Drum and Bass, Drum &
   Without `--tags`, every like counts.
 - Mixes you liked (uploads over 20 minutes) are left out and named in the notes; `--sc-link` with one
   goes through its tracklist instead.
+- A liked upload's title loses what isn't the track's name before it is looked up: premiere, clip and
+  free-download tags, labels in square brackets and release names like `(Annual 2027 Sampler 2)` or
+  `(Future Fire Vol.10)`. Versions like `[VIP]` or `- 5X Bootleg` stay.
 - A like that is a free download on SoundCloud is downloaded or listed as free, like any free track. One
   that isn't is also looked for as a free upload elsewhere on SoundCloud (same matching rules), and its
   own buy link is tried on Beatport first. The report's **Time** column shows the day you liked it and

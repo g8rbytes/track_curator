@@ -12,6 +12,7 @@ from track_curator import config
 from track_curator.inputs import Request
 from track_curator.likes import (Likes, cart_name, genre_match, like_day, like_entry, matches_tag, parse_day,
                                  parse_tags, profile_url, tag_list)
+from track_curator.matching import beatport_candidate, judge, parse_spec
 from track_curator.models import BeatportMatch
 from track_curator.pipeline import Curator, Options
 from track_curator.report import write_all
@@ -145,12 +146,44 @@ def up(title: str, user: str = "UKF", **kw) -> dict:
     ("Sub Focus 'Siren'", "UKF", "", "Sub Focus", "Siren"),
     ('Sub Focus "Siren" (Extended Mix)', "UKF", "", "Sub Focus", "Siren (Extended Mix)"),
     ("Rock 'n' Roll", "Bou", "", "Bou", "Rock 'n' Roll"),
+    # a release's name in brackets is not the track's
+    ("Lexed, Jrace & Albert White - Sliding (Annual 2027 Sampler 2)", "Hospital Records", "",
+     "Lexed, Jrace & Albert White", "Sliding"),
+    ("MXTR - Gimme That (Future Fire Vol.10)", "Future Fire", "", "MXTR", "Gimme That"),
+    ("Bou - Taking Over Me (Taking Over Me EP)", "Bou", "", "Bou", "Taking Over Me"),
+    ("Bou - Taking Over Me (Album Version)", "Bou", "", "Bou", "Taking Over Me (Album Version)"),
+    ("Grafix - Up (Way Down)", "Grafix", "", "Grafix", "Up (Way Down)"),
+    ("The Prototypes - Chicago 2046", "The Prototypes", "", "The Prototypes", "Chicago 2046"),
+    # a version after a dash keeps out of the ft. tail; a ft. in the artist moves to the title
+    ("Swedish House Mafia - One (Your Name) Ft. Pharrell Williams - 5X BOOTLEG", "5X", "",
+     "Swedish House Mafia", "One (Your Name) Ft. Pharrell Williams (5X BOOTLEG)"),
+    ("Odd Mob (feat. Lizzy Land) - Never Alone (DAYNAMIX Remix)", "DAYNAMIX", "",
+     "Odd Mob", "Never Alone (DAYNAMIX Remix) (feat. Lizzy Land)"),
+    ("[IVY] - Vertigo", "Hospital Records", "", "[IVY]", "Vertigo"),  # an artist in brackets
+    ("[Hospital] [FREE DL] Hedex - Pressure", "UKF", "", "Hedex", "Pressure"),
 ])
 def test_like_entries(title, user, meta, artist, name):
     t = up(title, user, publisher_metadata={"artist": meta} if meta else None)
     e = like_entry(t, 3, date(2026, 11, 2))
     assert (e.artist, e.title) == (artist, name)
     assert (e.position, e.timestamp, e.raw, e.source) == (3, "2026-11-02", title, "soundcloud likes")
+
+
+@pytest.mark.parametrize("title,result,ok", [
+    # the release's numbers made "numbers in the title differ"
+    ("Lexed, Jrace & Albert White - Sliding (Annual 2027 Sampler 2)",
+     {"name": "Sliding", "mix": "Original Mix", "artists": ["Lexed", "Jrace", "Albert White"]}, True),
+    ("MXTR - Gimme That (Future Fire Vol.10)", {"name": "Gimme That", "mix": "Original Mix", "artists": ["MXTR"]}, True),
+    # a bootleg is not the original it flips
+    ("Swedish House Mafia - One (Your Name) Ft. Pharrell Williams - 5X BOOTLEG",
+     {"name": "One (Your Name)", "mix": "Original Mix", "artists": ["Swedish House Mafia", "Pharrell Williams"]}, False),
+    ("Odd Mob (feat. Lizzy Land) - Never Alone (DAYNAMIX Remix)",
+     {"name": "Never Alone", "mix": "DAYNAMIX Remix", "artists": ["Odd Mob", "Lizzy Land"], "remixers": ["DAYNAMIX"]},
+     True),
+])
+def test_liked_titles_on_beatport(title, result, ok):
+    e = like_entry(up(title), 1, date(2026, 11, 2))
+    assert judge(parse_spec(e.artist, e.title), beatport_candidate(result)).ok is ok
 
 
 # -- reading the likes from SoundCloud --------------------------------------------------------
